@@ -25,6 +25,10 @@ name = "backfill"
 path = "src/bin/backfill.rs"
 
 [[bin]]
+name = "backtest"
+path = "src/bin/backtest.rs"
+
+[[bin]]
 name = "oracle"
 path = "src/bin/oracle.rs"
 

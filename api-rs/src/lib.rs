@@ -1,6 +1,7 @@
 pub mod analytics;
 pub mod anchors;
 pub mod backfill;
+pub mod backtest;
 pub mod bulletin;
 pub mod cadence;
 pub mod canon;
