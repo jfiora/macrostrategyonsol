@@ -12,8 +12,8 @@ use crate::{
     solana::{self, Keypair, Rpc},
 };
 
-const DEFAULT_API_BASE: &str = "https://api-production-e29f050e.up.railway.app";
-const DEFAULT_SOCIAL_BASE: &str = "https://social-production-b7aab98f.up.railway.app";
+const DEFAULT_API_BASE: &str = "http://127.0.0.1:8787";
+const DEFAULT_SOCIAL_BASE: &str = "http://127.0.0.1:8790";
 const DEFAULT_HORIZON: &str = "1h";
 const DEFAULT_MAX_PER_CYCLE: usize = 4;
 const DEFAULT_INTERVAL_SECS: u64 = 1800;

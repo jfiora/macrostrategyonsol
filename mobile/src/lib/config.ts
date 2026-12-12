@@ -50,7 +50,18 @@ export function apiUrl(base: string, path: string): string {
 // Expo sets __DEV__. Node (unit tests) does not, and that path is treated as a release check.
 const releaseBuild = typeof __DEV__ === 'undefined' || !__DEV__
 
+// Dev builds fall back to the local host API/social seen from the Android emulator (10.0.2.2).
+// Release builds never fall back to loopback and require an explicit public https EXPO_PUBLIC_* URL.
+const DEV_LOCAL_API_URL = 'http://10.0.2.2:8787'
+const DEV_LOCAL_SOCIAL_URL = 'http://10.0.2.2:8790'
+
 // Expo inlines EXPO_PUBLIC_* at build time only with this exact dotted access.
-export const API_BASE_URL = releaseBaseUrl(process.env.EXPO_PUBLIC_API_URL, releaseBuild)
+export const API_BASE_URL = releaseBaseUrl(
+  process.env.EXPO_PUBLIC_API_URL || (releaseBuild ? undefined : DEV_LOCAL_API_URL),
+  releaseBuild,
+)
 // social accepts POST /calls. It is a different origin from the GET-only web proxy.
-export const SOCIAL_BASE_URL = releaseBaseUrl(process.env.EXPO_PUBLIC_SOCIAL_URL, releaseBuild)
+export const SOCIAL_BASE_URL = releaseBaseUrl(
+  process.env.EXPO_PUBLIC_SOCIAL_URL || (releaseBuild ? undefined : DEV_LOCAL_SOCIAL_URL),
+  releaseBuild,
+)

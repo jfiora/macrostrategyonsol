@@ -10,12 +10,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MOBILE_DIR="$SCRIPT_DIR/mobile"
 
-# Public demo backends (https, Railway). Override with flags or env vars.
-DEFAULT_API_URL="https://api-production-e29f050e.up.railway.app"
-DEFAULT_SOCIAL_URL="https://social-production-b7aab98f.up.railway.app"
-# Local backends as seen from inside the Android emulator.
+# Local backends as seen from inside the Android emulator (default).
 LOCAL_API_URL="http://10.0.2.2:8787"
 LOCAL_SOCIAL_URL="http://10.0.2.2:8790"
+DEFAULT_API_URL="$LOCAL_API_URL"
+DEFAULT_SOCIAL_URL="$LOCAL_SOCIAL_URL"
 
 API_URL="${EXPO_PUBLIC_API_URL:-$DEFAULT_API_URL}"
 SOCIAL_URL="${EXPO_PUBLIC_SOCIAL_URL:-$DEFAULT_SOCIAL_URL}"
@@ -395,6 +394,7 @@ port_open() {
 
 case "$API_URL" in
   http://10.0.2.2:8787*|http://localhost:8787*|http://127.0.0.1:8787*)
+    adb reverse tcp:8787 tcp:8787 >/dev/null 2>&1 || true
     if ! port_open 8787; then
       log "Aviso: nada escucha en 127.0.0.1:8787. Levantá la API local: docker compose up -d --build api"
     fi
@@ -402,6 +402,7 @@ case "$API_URL" in
 esac
 case "$SOCIAL_URL" in
   http://10.0.2.2:8790*|http://localhost:8790*|http://127.0.0.1:8790*)
+    adb reverse tcp:8790 tcp:8790 >/dev/null 2>&1 || true
     if ! port_open 8790; then
       log "Aviso: nada escucha en 127.0.0.1:8790. Levantá social local: docker compose --profile social up -d --build social"
     fi
