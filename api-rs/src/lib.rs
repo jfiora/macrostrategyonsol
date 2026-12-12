@@ -6,6 +6,7 @@ pub mod cadence;
 pub mod canon;
 pub mod cg;
 pub mod desk;
+pub mod engine;
 pub mod engine_bot;
 pub mod env;
 pub mod insights;
