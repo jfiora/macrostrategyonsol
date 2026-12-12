@@ -239,8 +239,7 @@ pub fn analyze_wyckoff(candles: &[Candle], atr: &[f64], volume_reliable: bool) -
     let mut last_lps: Option<WyckoffEvent> = None;
     let mut last_lpsy: Option<WyckoffEvent> = None;
 
-    for i in scan_start..n {
-        let c = &candles[i];
+    for (i, c) in candles.iter().enumerate().skip(scan_start) {
         let rv = bar_rvol(i);
         let er = bar_er(i);
         let rng = (c.h - c.l).max(1e-12);
@@ -264,32 +263,25 @@ pub fn analyze_wyckoff(candles: &[Candle], atr: &[f64], volume_reliable: bool) -
         }
 
         // SOS: strong close above range_high.
-        if c.c > range_high + 0.15 * atr_now && c.c > c.o {
-            let vol_ok = rv.is_none_or(|v| v >= 1.15);
-            if vol_ok {
-                if rv.is_some() {
-                    vol_confirmed = true;
-                }
-                last_sos = Some(WyckoffEvent { kind: WyckoffEventKind::Sos, idx: i, t: c.t, price: c.c, rvol: rv, effort_result: er });
+        if c.c > range_high + 0.15 * atr_now && c.c > c.o && rv.is_none_or(|v| v >= 1.15) {
+            if rv.is_some() {
+                vol_confirmed = true;
             }
+            last_sos = Some(WyckoffEvent { kind: WyckoffEventKind::Sos, idx: i, t: c.t, price: c.c, rvol: rv, effort_result: er });
         }
 
         // SOW: strong close below range_low.
-        if c.c < range_low - 0.15 * atr_now && c.c < c.o {
-            let vol_ok = rv.is_none_or(|v| v >= 1.15);
-            if vol_ok {
-                if rv.is_some() {
-                    vol_confirmed = true;
-                }
-                last_sow = Some(WyckoffEvent { kind: WyckoffEventKind::Sow, idx: i, t: c.t, price: c.c, rvol: rv, effort_result: er });
+        if c.c < range_low - 0.15 * atr_now && c.c < c.o && rv.is_none_or(|v| v >= 1.15) {
+            if rv.is_some() {
+                vol_confirmed = true;
             }
+            last_sow = Some(WyckoffEvent { kind: WyckoffEventKind::Sow, idx: i, t: c.t, price: c.c, rvol: rv, effort_result: er });
         }
     }
 
     // LPS: pullback after SOS toward range_high holding support with contracting volume (when available).
     if let Some(sos) = last_sos {
-        for i in (sos.idx + 1)..n {
-            let c = &candles[i];
+        for (i, c) in candles.iter().enumerate().skip(sos.idx + 1) {
             let rv = bar_rvol(i);
             let er = bar_er(i);
             if c.l <= range_high + 0.45 * atr_now && c.c >= range_high - 0.15 * atr_now {
@@ -301,8 +293,7 @@ pub fn analyze_wyckoff(candles: &[Candle], atr: &[f64], volume_reliable: bool) -
         }
     }
     if let Some(sow) = last_sow {
-        for i in (sow.idx + 1)..n {
-            let c = &candles[i];
+        for (i, c) in candles.iter().enumerate().skip(sow.idx + 1) {
             let rv = bar_rvol(i);
             let er = bar_er(i);
             if c.h >= range_low - 0.45 * atr_now && c.c <= range_low + 0.15 * atr_now {

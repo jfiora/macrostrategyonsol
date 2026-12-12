@@ -99,9 +99,68 @@ export type TapeReading = {
   risk: string
   entry: number | null
   level: number | null
+  target?: number | null
+  rr?: number | null
   atr?: number | null
   candleTime: number | null
   paint?: Paint
+}
+
+export type EngineV2Gate = {
+  id: string
+  label: string
+  passed: boolean
+  detail: string
+}
+
+export type EngineV2TradePlan = {
+  side: Side
+  entryZoneLow: number
+  entryZoneHigh: number
+  entry: number
+  stop: number
+  tp1: number
+  tp1Label: string
+  tp2: number | null
+  tp2Label: string | null
+  rr: number
+  rrTp2: number | null
+  counterTrend: boolean
+}
+
+export type EngineV2Wyckoff = {
+  active: boolean
+  schematic: 'accumulation' | 'distribution' | 're_accumulation' | 're_distribution'
+  phase: 'A' | 'B' | 'C' | 'D' | 'E'
+  rangeHigh: number
+  rangeLow: number
+  rangeBars: number
+  volumeConfirmed: boolean
+  effortResult: number | null
+  causeTarget: number
+  note: string
+}
+
+export type EngineV2Reading = {
+  version: 'v2'
+  state: 'idle' | 'liquidity_taken' | 'displacement_confirmed' | 'awaiting_retest' | 'in_zone' | 'triggered' | 'blocked'
+  grade: 'A' | 'B' | 'WAIT'
+  side: Side | null
+  lean: 'long' | 'short' | 'neutral'
+  qualityScore: number
+  narrative: string
+  guardrail: string | null
+  atr: number | null
+  candleTime: number | null
+  htfBias: { tf: string; trend: 'bull' | 'bear' | 'range' } | null
+  plan: EngineV2TradePlan | null
+  gates: EngineV2Gate[]
+  liquidity: {
+    killzone: 'asia' | 'london' | 'ny_open' | 'ny_session' | 'off_hours'
+    pdh: number | null
+    pdl: number | null
+  }
+  wyckoff: EngineV2Wyckoff | null
 }
 
 export type TapeBody = {
@@ -110,9 +169,13 @@ export type TapeBody = {
   source: 'coingecko-onchain' | 'coingecko-spot' | 'coingecko-rwa-proxy'
   tf: TapeTimeframe
   step: number
+  barSeconds?: number
+  volumeQuality?: 'bar' | 'unavailable'
   note: string
   candles: { t: number; o: number; h: number; l: number; c: number; v: number }[]
   reading: TapeReading
+  paint?: Paint
+  engineV2?: EngineV2Reading | null
 }
 
 export type SafetyGrade = 'A' | 'B' | 'C' | 'D' | 'F'

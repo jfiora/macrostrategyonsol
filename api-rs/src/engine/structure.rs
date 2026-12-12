@@ -152,19 +152,19 @@ pub fn detect_swings(candles: &[Candle], atr: &[f64], k: usize) -> Vec<Swing> {
         let mut is_high = true;
         let mut is_low = true;
 
-        for j in (i - k)..i {
-            if candles[j].h > cur.h {
+        for c in &candles[(i - k)..i] {
+            if c.h > cur.h {
                 is_high = false;
             }
-            if candles[j].l < cur.l {
+            if c.l < cur.l {
                 is_low = false;
             }
         }
-        for j in (i + 1)..=(i + k) {
-            if candles[j].h >= cur.h {
+        for c in &candles[(i + 1)..=(i + k)] {
+            if c.h >= cur.h {
                 is_high = false;
             }
-            if candles[j].l <= cur.l {
+            if c.l <= cur.l {
                 is_low = false;
             }
         }
@@ -243,10 +243,10 @@ pub fn analyze_structure(candles: &[Candle], atr: &[f64]) -> StructureRead {
 
     let swings = detect_swings(candles, atr, DEFAULT_SWING_K);
     let mut displacement_bars = Vec::new();
-    for i in 0..n {
+    for (i, c) in candles.iter().enumerate() {
         let a = atr.get(i).copied().unwrap_or(0.0);
-        if is_displacement(&candles[i], a, Bias::Long, 1.25)
-            || is_displacement(&candles[i], a, Bias::Short, 1.25)
+        if is_displacement(c, a, Bias::Long, 1.25)
+            || is_displacement(c, a, Bias::Short, 1.25)
         {
             displacement_bars.push(i);
         }

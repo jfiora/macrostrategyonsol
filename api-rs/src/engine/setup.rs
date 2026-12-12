@@ -108,6 +108,7 @@ pub struct SetupEvaluation {
 
 /// Evaluate both long and short AMD sequences, pick the dominant candidate, apply
 /// hard gates, and return the setup state, trade plan, and verifiable narrative.
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_setup(
     candles: &[Candle],
     atr_now: f64,
@@ -170,8 +171,8 @@ pub fn evaluate_setup(
         short_cand
     };
 
-    let lean = if winner.side.is_some() {
-        winner.side.unwrap()
+    let lean = if let Some(s) = winner.side {
+        s
     } else if long_q > short_q.saturating_add(5) {
         "long"
     } else if short_q > long_q.saturating_add(5) {
@@ -225,6 +226,7 @@ impl DirCandidate {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_direction(
     bias: Bias,
     candles: &[Candle],
@@ -495,6 +497,7 @@ fn evaluate_direction(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_trade_plan(
     bias: Bias,
     candles: &[Candle],

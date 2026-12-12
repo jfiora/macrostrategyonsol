@@ -192,7 +192,7 @@ pub fn analyze_pois(
         }
     }
 
-    pois.sort_by(|a, b| a.born_idx.cmp(&b.born_idx));
+    pois.sort_by_key(|a| a.born_idx);
     pois
 }
 

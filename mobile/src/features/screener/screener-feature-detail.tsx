@@ -39,6 +39,7 @@ import {
 import { ScreenerUiAttribution } from './ui/screener-ui-attribution'
 import { ScreenerUiBadge, ScreenerUiContext } from './ui/screener-ui-badge'
 import { ScreenerUiModeSwitch } from './ui/screener-ui-mode-switch'
+import { ScreenerUiModelModal } from './ui/screener-ui-model-modal'
 import { ScreenerUiError, ScreenerUiLoading } from './ui/screener-ui-state'
 
 const DETAIL_TFS: TapeTimeframe[] = ['15m', '1h', '4h', '1d']
@@ -143,6 +144,7 @@ function Detail({
   const [pro, setPro] = useState(false)
   const [tf, setTf] = useState<TapeTimeframe>('1d')
   const [showDetailTiles, setShowDetailTiles] = useState(false)
+  const [showModelModal, setShowModelModal] = useState(false)
 
   const tape = useTape(tapePath(row, tf))
   const isRwa = row.universe === 'rwa'
@@ -274,6 +276,14 @@ function Detail({
               <View style={styles.engineTitleRow}>
                 <Text style={styles.engineTitle}>Engine · {tape.data?.tf ?? tf}</Text>
                 <ScreenerUiContext label={verdict.context} />
+                <Pressable
+                  accessibilityLabel="Read more about the SMC and Wyckoff accuracy model"
+                  onPress={() => setShowModelModal(true)}
+                  style={styles.readMorePill}
+                >
+                  <MaterialIcons color={colors.primary} name="info-outline" size={13} />
+                  <Text style={styles.readMoreText}>Read more</Text>
+                </Pressable>
               </View>
               <Text style={styles.engineSummary}>{reading?.line || verdict.headline}</Text>
             </View>
@@ -305,7 +315,7 @@ function Detail({
                 entry={reading?.entry ?? row.entry}
                 height={146}
                 level={reading?.level ?? row.level}
-                paint={reading?.paint}
+                paint={tape.data?.paint ?? reading?.paint}
                 points={candleCloses}
               />
             ) : tape.isPending ? (
@@ -337,12 +347,29 @@ function Detail({
           {pro ? (
             <Animated.View entering={reduced ? FadeIn.duration(150) : FadeInDown.duration(200)} style={styles.proStack}>
               <Section
-                note="Factors from the closed-candle tape. Shown only when a tape exists."
-                title="Structure (SMC / Wyckoff)"
+                action={
+                  <Pressable onPress={() => setShowModelModal(true)} style={styles.sectionLink}>
+                    <Text style={styles.sectionLinkText}>How it works</Text>
+                  </Pressable>
+                }
+                note={
+                  tape.data?.volumeQuality === 'unavailable'
+                    ? 'Closed-candle tape. Spot intraday has no per-bar volume; remaining factors are rescaled to 100.'
+                    : 'Factors from the closed-candle tape. Shown only when a tape exists.'
+                }
+                title="Structure (SMC + Wyckoff)"
               >
                 {readingAvailable ? (
                   factorLines(reading?.factors ?? row.factors).map((factor) => (
-                    <Line key={factor.key} label={factor.label} value={`${factor.value}/${factor.max}`} />
+                    <Line
+                      key={factor.key}
+                      label={factor.label}
+                      value={
+                        factor.key === 'volume' && tape.data?.volumeQuality === 'unavailable'
+                          ? `${EMPTY} (rescaled)`
+                          : `${factor.value}/${factor.max}`
+                      }
+                    />
                   ))
                 ) : (
                   <Text style={styles.figure}>{EMPTY}</Text>
@@ -351,7 +378,9 @@ function Detail({
 
               <Section note="Reference prices from the last closed candle. Not orders." title="Levels & Conviction">
                 <Line label="Entry" value={usd(reading ? reading.entry : row.entry)} />
-                <Line label="Level" value={usd(reading ? reading.level : row.level)} />
+                <Line label="Invalidation" value={usd(reading ? reading.level : row.level)} />
+                {reading?.target != null ? <Line label="Target (TP1)" value={usd(reading.target)} /> : null}
+                {reading?.rr != null ? <Line label="Reward / Risk" value={`${reading.rr.toFixed(2)}R`} /> : null}
                 <Line label="ATR (14)" value={usd(effectiveAtr)} />
                 <Line
                   label="Conviction"
@@ -406,6 +435,8 @@ function Detail({
 
         <ScreenerUiAttribution fetchedAt={fetchedAt} updatedAt={updatedAt} />
       </ScrollView>
+
+      <ScreenerUiModelModal onClose={() => setShowModelModal(false)} tape={tape.data} visible={showModelModal} />
     </View>
   )
 }
@@ -425,10 +456,23 @@ function Evidence({ title, lines, tone }: { title: string; lines: string[]; tone
   )
 }
 
-function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
+function Section({
+  title,
+  note,
+  action,
+  children,
+}: {
+  title: string
+  note?: string
+  action?: ReactNode
+  children: ReactNode
+}) {
   return (
     <View style={styles.proSection}>
-      <Text style={styles.proTitle}>{title}</Text>
+      <View style={styles.proHeaderRow}>
+        <Text style={styles.proTitle}>{title}</Text>
+        {action}
+      </View>
       {children}
       {note ? <Text style={styles.proNote}>{note}</Text> : null}
     </View>
@@ -520,6 +564,7 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
     marginTop: 2,
   },
+  proHeaderRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', gap: 8 },
   proNote: { color: colors.onSurfaceVariant, fontFamily: fonts.body, fontSize: 11.5, marginTop: 2 },
   proSection: {
     backgroundColor: colors.surfaceContainerLow,
@@ -531,6 +576,20 @@ const styles = StyleSheet.create({
   },
   proStack: { gap: 10 },
   proTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 14 },
+  readMorePill: {
+    alignItems: 'center',
+    backgroundColor: colors.crimsonSoft,
+    borderColor: colors.crimsonLine,
+    borderRadius: radii.full,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
+  readMoreText: { color: colors.primary, fontFamily: fonts.monoBold, fontSize: 10.5 },
+  sectionLink: { paddingHorizontal: 4, paddingVertical: 2 },
+  sectionLinkText: { color: colors.primary, fontFamily: fonts.monoBold, fontSize: 11 },
   riskBanner: {
     alignItems: 'center',
     backgroundColor: colors.errorContainer,
