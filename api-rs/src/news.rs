@@ -23,6 +23,12 @@ pub struct Headline {
     pub url: String,
     pub source: String,
     pub posted_at: String,
+    /// CoinGecko article image. Empty when missing or not https, and then omitted from JSON.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image: String,
+    /// Byline. Empty when missing, and then omitted from JSON.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub author: String,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -123,6 +129,13 @@ pub fn headlines_from(body: &Value) -> Vec<Headline> {
                     url: item["url"].as_str().unwrap_or("").to_string(),
                     source: item.get("source_name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("CoinGecko").to_string(),
                     posted_at: item.get("posted_at").and_then(Value::as_str).unwrap_or("").to_string(),
+                    image: item
+                        .get("image")
+                        .and_then(Value::as_str)
+                        .filter(|s| s.starts_with("https://"))
+                        .unwrap_or("")
+                        .to_string(),
+                    author: item.get("author").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("").to_string(),
                 })
                 .collect()
         })
@@ -190,6 +203,40 @@ mod ported_tests {
         assert!(has_word("A sell-off today", "sell-off"));
         assert!(!has_word("rallying hard", "rally"));
         assert!(has_word("RECORD HIGH!", "record high"));
+    }
+
+    #[test]
+    fn a_headline_keeps_an_https_picture_and_the_author() {
+        let body = serde_json::json!([{
+            "title": "Solana weekend",
+            "url": "https://example.com/a",
+            "image": "https://assets.coingecko.com/a.png",
+            "author": "Ada",
+            "source_name": "Brief",
+            "posted_at": "2026-12-01T00:00:00Z"
+        }]);
+        let items = headlines_from(&body);
+        assert_eq!(items[0].image, "https://assets.coingecko.com/a.png");
+        assert_eq!(items[0].author, "Ada");
+        let json = serde_json::to_value(&items[0]).unwrap();
+        assert_eq!(json["image"], "https://assets.coingecko.com/a.png");
+        assert_eq!(json["author"], "Ada");
+    }
+
+    #[test]
+    fn a_headline_drops_a_picture_that_is_not_https() {
+        let body = serde_json::json!([{
+            "title": "Solana weekend",
+            "url": "https://example.com/a",
+            "image": "http://assets.coingecko.com/a.png",
+            "author": ""
+        }]);
+        let items = headlines_from(&body);
+        assert!(items[0].image.is_empty());
+        assert!(items[0].author.is_empty());
+        let json = serde_json::to_value(&items[0]).unwrap();
+        assert!(json.get("image").is_none());
+        assert!(json.get("author").is_none());
     }
 
     #[test]

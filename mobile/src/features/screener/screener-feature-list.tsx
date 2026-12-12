@@ -12,11 +12,9 @@ import {
   DaylightCard,
   GradientBackdrop,
   MacroBrandLockup,
-  PhantomMark,
   RadialGlow,
 } from '@/features/design/ui/macro-brand-lockup'
 import { ScanMintModal } from '@/features/design/ui/scan-mint-modal'
-import { WalletConnectModal } from '@/features/design/ui/wallet-connect-modal'
 import {
   DEVICE_FOLLOWS,
   followSnapshot,
@@ -24,16 +22,17 @@ import {
   subscribeFollows,
 } from '@/features/follow/data-access/follow-store'
 import { useFollowSync } from '@/features/follow/use-follow-sync'
-import { ellipsify } from '@/features/wallet/util/ellipsify'
 import type { ScreenerRow, SessionAsset, Universe } from '@/lib/api-types'
 import { updatedAgo } from '@/lib/api-cache'
 import { EMPTY, signed, usd } from '@/lib/format'
 import { filterRows, moveOf, priceText } from '@/lib/screener'
+import { useMarketTf } from '@/lib/timeframe-store'
 import { briefRows, buildVerdict } from '@/lib/verdict'
 import { brand, colors, fonts, radii, stanceTone } from '@/theme/theme'
 import { errorText, useScreener, useSessionDesk } from './data-access/api-client'
 import { ScreenerUiAttribution } from './ui/screener-ui-attribution'
 import { ScreenerUiError, ScreenerUiLoading } from './ui/screener-ui-state'
+import { TimeframeSelector } from './ui/timeframe-selector'
 
 type TapeFilter = 'all' | 'rwa' | 'hot' | 'crypto'
 
@@ -61,7 +60,7 @@ function getAvatarColors(row: ScreenerRow): { bg: string; fg: string } {
 
 /**
  * Tape (Home) Screen adapted from TapeView.tsx:
- * Minimal sticky header with Chairman Flame + MacroStrategy [M] + Wallet pill + Scan button + Search,
+ * Minimal sticky header with Chairman Flame + MacroStrategy [M] + timeframe selector + Scan button + Search,
  * Underlined filter tabs, Weekend Gap horizontal strip, Hot Right Now dark monolith card,
  * and hairline-divided Live Markets list with star pinning to Brief.
  */
@@ -77,15 +76,16 @@ export function ScreenerFeatureList() {
   const [spotlightIndex, setSpotlightIndex] = useState(0)
   const [pulling, setPulling] = useState(false)
   const [showScanner, setShowScanner] = useState(false)
-  const [showWalletModal, setShowWalletModal] = useState(false)
   const [now, setNow] = useState(() => Date.now())
+  const [tf, setTf] = useMarketTf()
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 30_000)
     return () => clearInterval(id)
   }, [])
 
-  const screener = useScreener('all')
+  const screener = useScreener('all', tf)
+  const tapeReady = Boolean(screener.data) && !screener.isPlaceholderData
   const sessionDesk = useSessionDesk()
   const followVersion = useSyncExternalStore(subscribeFollows, followSnapshot, followSnapshot)
   const { toggleFollow } = useFollowSync()
@@ -124,7 +124,7 @@ export function ScreenerFeatureList() {
   }, [allRows, screener.data?.summary])
 
   const spotlight = hotPicks.length > 0 ? hotPicks[spotlightIndex % hotPicks.length] : null
-  const spotlightVerdict = spotlight ? buildVerdict(spotlight) : null
+  const spotlightVerdict = spotlight && tapeReady ? buildVerdict(spotlight, { tf }) : null
   const spotlightMove = spotlight ? moveOf(spotlight) : null
 
   const filteredRows = useMemo(() => {
@@ -216,9 +216,9 @@ export function ScreenerFeatureList() {
           <View style={styles.sectionHead}>
             <View style={styles.sectionHeadLeft}>
               <Text style={styles.sectionTitle}>Weekend Gap</Text>
-              <Text style={styles.wkndTag}>SINCE FRI CLOSE</Text>
+              <Text style={styles.wkndTag}>SINCE FRIDAY</Text>
             </View>
-            <Text style={styles.wkndSub}>Tokenized proxy vs NYSE</Text>
+            <Text style={styles.wkndSub}>Solana price vs Friday close</Text>
           </View>
 
           <ScrollView contentContainerStyle={styles.wkndRow} horizontal showsHorizontalScrollIndicator={false}>
@@ -251,7 +251,7 @@ export function ScreenerFeatureList() {
       ) : null}
 
       {/* HOT RIGHT NOW — Dark Obsidian-Crimson Monolith Card */}
-      {spotlight && spotlightVerdict && spotlightMove ? (
+      {spotlight && spotlightMove ? (
         <View style={styles.hotCard}>
           <GradientBackdrop
             borderRadius={26}
@@ -295,43 +295,28 @@ export function ScreenerFeatureList() {
                   },
                 ]}
               >
-                {spotlightMove.value} {spotlight.universe === 'rwa' ? 'gap' : '24h'}
+                {spotlightMove.value} {spotlight.universe === 'rwa' ? 'since Friday' : '24h'}
               </Text>
             </View>
           </View>
 
-          {/* Conviction / Tape Score Bar */}
-          <View style={styles.sentimentWrap}>
-            <View style={styles.sentimentLabels}>
-              <Text style={styles.sentimentUp}>
-                {spotlightVerdict.stance} · {spotlight.convictionLabel || 'READ'}
+          <View style={styles.sentimentLabels}>
+            {(spotlightVerdict?.facts ?? [`Reading the ${tf} tape`]).map((fact) => (
+              <Text key={fact} style={styles.sentimentUp}>
+                {fact}
               </Text>
-              <Text style={styles.sentimentScore}>
-                {spotlight.tapeScore > 0 ? `Tape ${spotlight.tapeScore}/100` : 'No tape'}
-              </Text>
-            </View>
-            <View style={styles.sentimentTrack}>
-              <View
-                style={[
-                  styles.sentimentFill,
-                  {
-                    backgroundColor: spotlightVerdict.stance === 'BEARISH' ? brand.roseNeg : brand.mintGlow,
-                    width: `${Math.min(100, Math.max(8, spotlight.tapeScore || 20))}%`,
-                  },
-                ]}
-              />
-            </View>
+            ))}
           </View>
 
           <View style={styles.hotFooter}>
             <Text numberOfLines={2} style={styles.hotWatch}>
-              {spotlightVerdict.watchNow}
+              {spotlightVerdict?.watchNow ?? `Reading the ${tf} tape…`}
             </Text>
             <Pressable
               onPress={() => router.push({ pathname: '/screener/[id]', params: { id: spotlight.id } })}
               style={({ pressed }) => [styles.hotCta, pressed ? styles.pressed : null]}
             >
-              <Text style={styles.hotCtaText}>Open Evidence</Text>
+              <Text style={styles.hotCtaText}>Make a Call</Text>
             </Pressable>
           </View>
         </View>
@@ -345,7 +330,9 @@ export function ScreenerFeatureList() {
               ? 'Live Markets'
               : FILTER_TABS.find((t) => t.id === filter)?.label}
           </Text>
-          <Text style={styles.marketsHint}>TAP FOR EVIDENCE</Text>
+          <Text style={styles.marketsHint}>
+            {tapeReady ? `${tf.toUpperCase()} TAPE` : `READING ${tf.toUpperCase()}`}
+          </Text>
         </View>
       ) : null}
     </View>
@@ -359,33 +346,24 @@ export function ScreenerFeatureList() {
       <View style={[styles.stickyHeader, { paddingTop: insets.top + 8 }]}>
         <View style={styles.headerTop}>
           <View style={styles.brandGroup}>
-            <MacroBrandLockup size="md" subtitle={syncedLabel} variant="wave" />
+            <MacroBrandLockup size="md" subtitle={`FORM 8-K · ${syncedLabel}`} variant="wave" />
           </View>
 
           <View style={styles.headerActions}>
-            <Pressable
-              accessibilityLabel={account ? 'Manage Solana Wallet' : 'Connect Wallet'}
-              onPress={() => setShowWalletModal(true)}
-              style={[styles.walletPill, account ? styles.walletPillConnected : styles.walletPillIdle]}
-            >
-              <PhantomMark size={16} />
-              <Text style={[styles.walletText, { color: account ? brand.phantomPurple : '#FFFFFF' }]}>
-                {account ? ellipsify(String(account.address), 3) : 'Wallet'}
-              </Text>
-            </Pressable>
-
             <Pressable accessibilityLabel="Scan Mint" onPress={() => setShowScanner(true)} style={styles.scanBtn}>
               <MaterialIcons color={colors.onSurface} name="qr-code-scanner" size={18} />
             </Pressable>
           </View>
         </View>
 
+        <TimeframeSelector fill onChange={setTf} value={tf} />
+
         {/* Direct Search Bar */}
         <View style={styles.searchBox}>
           <MaterialIcons color={colors.onSurfaceVariant} name="search" size={18} />
           <TextInput
             onChangeText={setSearchQuery}
-            placeholder="Search NVIDIA, Tesla, Gold, WIF..."
+            placeholder="Search a stock, gold, or token"
             placeholderTextColor={colors.outline}
             style={styles.searchInput}
             value={searchQuery}
@@ -404,13 +382,13 @@ export function ScreenerFeatureList() {
         keyExtractor={(row) => `${row.universe}:${row.id}`}
         ListEmptyComponent={
           screener.isPending ? (
-            <ScreenerUiLoading label="Scoring RWA pools, Solana tokens, and CoinGecko majors…" />
+            <ScreenerUiLoading label="Loading prices…" />
           ) : screener.isError && !screener.data ? (
             <ScreenerUiError message={errorText(screener.error)} onRetry={() => void screener.refetch()} />
           ) : (
             <DaylightCard style={styles.emptyCard}>
-              <Text style={styles.emptyTitle}>No results for &quot;{searchQuery}&quot;</Text>
-              <Text style={styles.emptySub}>Pull to refresh live CoinGecko feeds.</Text>
+              <Text style={styles.emptyTitle}>Nothing matches that search.</Text>
+              <Text style={styles.emptySub}>Try a ticker, or pull to refresh.</Text>
             </DaylightCard>
           )
         }
@@ -430,8 +408,8 @@ export function ScreenerFeatureList() {
         }
         renderItem={({ item, index }) => {
           const move = moveOf(item)
-          const verdict = buildVerdict(item)
-          const tone = stanceTone[verdict.stance]
+          const verdict = tapeReady ? buildVerdict(item, { tf }) : null
+          const tone = verdict ? stanceTone[verdict.stance] : null
           const avatar = getAvatarColors(item)
           const isFav = followedSet.has(item.id)
           const isFirst = index === 0
@@ -459,13 +437,17 @@ export function ScreenerFeatureList() {
                       {item.ticker}
                     </Text>
                     <Text style={styles.rowCat}>{getPlainCategory(item)}</Text>
-                    <View style={[styles.stanceMini, { backgroundColor: tone.bg }]}>
-                      <Text style={[styles.stanceMiniText, { color: tone.fg }]}>{verdict.stance}</Text>
-                    </View>
+                    {verdict && tone ? (
+                      <View style={[styles.stanceMini, { backgroundColor: tone.bg }]}>
+                        <Text style={[styles.stanceMiniText, { color: tone.fg }]}>{verdict.plain}</Text>
+                      </View>
+                    ) : (
+                      <Text style={styles.rowCat}>…</Text>
+                    )}
                   </View>
                   <Text numberOfLines={1} style={styles.rowSub}>
                     {item.name}
-                    {item.universe === 'rwa' && item.gapPct != null ? ` · Wknd ${signed(item.gapPct)}` : ''}
+                    {item.universe === 'rwa' && item.gapPct != null ? ` · since Friday ${signed(item.gapPct)}` : ''}
                   </Text>
                 </View>
               </View>
@@ -515,8 +497,6 @@ export function ScreenerFeatureList() {
         rows={allRows}
         visible={showScanner}
       />
-
-      <WalletConnectModal onClose={() => setShowWalletModal(false)} visible={showWalletModal} />
     </View>
   )
 }
@@ -678,30 +658,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     zIndex: 20,
   },
-  walletPill: {
-    alignItems: 'center',
-    borderRadius: 999,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: 6,
-    minHeight: 36,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-  },
-  walletPillConnected: {
-    backgroundColor: 'rgba(171, 159, 242, 0.18)',
-    borderColor: 'rgba(171, 159, 242, 0.55)',
-  },
-  walletPillIdle: {
-    backgroundColor: brand.phantomPurple,
-    borderColor: brand.phantomPurple,
-  },
-  walletText: { fontFamily: fonts.monoBold, fontSize: 11 },
   wkndCard: {
     backgroundColor: colors.surfaceContainerLowest,
     borderColor: colors.hairline,
     borderCurve: 'continuous',
     borderRadius: 18,
+    borderTopColor: brand.btcOrange,
+    borderTopWidth: 3,
     borderWidth: 1,
     boxShadow: '0 4px 14px rgba(39, 24, 23, 0.04)',
     gap: 4,

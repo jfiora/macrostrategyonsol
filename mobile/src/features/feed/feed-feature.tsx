@@ -2,7 +2,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useRouter } from 'expo-router'
 import { useMemo, useState } from 'react'
-import { Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as Haptics from 'expo-haptics'
 import { useMobileWallet } from '@wallet-ui/react-native-kit'
@@ -11,6 +11,7 @@ import { listSavedCalls } from '@/features/call/data-access/social-client'
 import { ChairmanFlame } from '@/features/design/ui/chairman-flame'
 import { CyberDotsBackdrop, DaylightCard, SheenSweep, WaxSealBadge } from '@/features/design/ui/macro-brand-lockup'
 import { ReceiptDetailModal } from '@/features/design/ui/receipt-detail-modal'
+import { NewsPreview } from '@/features/feed/news-preview'
 import { ShareReceiptModal } from '@/features/design/ui/share-receipt-modal'
 import { errorText, fetchJson, useScreener } from '@/features/screener/data-access/api-client'
 import { ScreenerUiAttribution } from '@/features/screener/ui/screener-ui-attribution'
@@ -25,22 +26,22 @@ import {
   resultLabel,
   shownPrice,
   sideLabel,
-  whenText,
   type StoredCall,
 } from '@/lib/call'
 import { SOCIAL_BASE_URL } from '@/lib/config'
 import { applyFeedFilters, moodLabel, newsTargets, opportunityRows } from '@/lib/digest'
+import type { NewsHeadline, NewsResponse } from '@/lib/api-types'
 import { EMPTY, signed } from '@/lib/format'
+import { postedLabel } from '@/lib/news-excerpt'
 import { moveOf, priceText } from '@/lib/screener'
 import { fetchFeed } from '@/lib/track'
+import { useMarketTf } from '@/lib/timeframe-store'
 import { briefRows, buildVerdict } from '@/lib/verdict'
 import { colors, fonts, radii } from '@/theme/theme'
 
 /**
- * Calls (Sealed Ledger & Live Feed) Screen adapted from CallsView.tsx:
- * Sticky header with Chairman Flame (stamp), Open vs Resolved pill switcher,
- * user's open onchain calls, active opportunity setups, featured resolved Form 8-K receipt,
- * CoinGecko headlines, and ReceiptDetailModal / ShareReceiptModal studio triggers.
+ * Theses: sealed ledger, not a news reader.
+ * Chairman Flame stamp, open receipts, Form 8-K featured filing, setups, and a CoinGecko wire.
  */
 export function FeedFeature() {
   const insets = useSafeAreaInsets()
@@ -54,8 +55,11 @@ export function FeedFeature() {
   const [pulling, setPulling] = useState(false)
   const [inspectCall, setInspectCall] = useState<StoredCall | null>(null)
   const [shareCall, setShareCall] = useState<StoredCall | null>(null)
+  const [story, setStory] = useState<(NewsHeadline & { ticker: string; mood?: string }) | null>(null)
 
-  const screener = useScreener('all')
+  const [tf] = useMarketTf()
+  const screener = useScreener('all', tf)
+  const tapeReady = Boolean(screener.data) && !screener.isPlaceholderData
   const socialEnabled = SOCIAL_BASE_URL != null
 
   const feedQuery = useQuery({
@@ -92,6 +96,7 @@ export function FeedFeature() {
   const myOpenCalls = useMemo(() => myCalls.filter((c) => c.result == null), [myCalls])
   const resolvedCalls = useMemo(() => feedQuery.data ?? [], [feedQuery.data])
   const featuredResolved = resolvedCalls[0] ?? null
+  const featuredMove = featuredResolved ? computeCallDelta(featuredResolved, null) : null
 
   const rows = useMemo(() => applyFeedFilters(screener.data?.rows ?? [], 'all', 'all'), [screener.data])
   const alerts = useMemo(
@@ -105,11 +110,7 @@ export function FeedFeature() {
   const newsQueries = useQueries({
     queries: newsTargetsList.map((target) => ({
       queryKey: ['api', `/news?coin=${target.coinId}`],
-      queryFn: () =>
-        fetchJson<{
-          headlines: { title: string; url: string; source: string; postedAt: string }[]
-          mood: { verdict: 'fomo' | 'fud' | 'neutral'; total: number; up: number; down: number }
-        }>(`/news?coin=${encodeURIComponent(target.coinId)}`),
+      queryFn: () => fetchJson<NewsResponse>(`/news?coin=${encodeURIComponent(target.coinId)}`),
       staleTime: 5 * 60_000,
     })),
   })
@@ -146,11 +147,11 @@ export function FeedFeature() {
             <ChairmanFlame size="md" variant="stamp" />
             <View>
               <Text style={styles.headerTitle}>Theses</Text>
-              <Text style={styles.headerSub}>{resolvedCalls.length} resolved · Paper Audit</Text>
+              <Text style={styles.headerSub}>FORM 8-K · SEALED LEDGER</Text>
             </View>
           </View>
           <View style={styles.handlePill}>
-            <Text style={styles.handleText}>{address ? ellipsify(address, 4) : 'Paper Desk'}</Text>
+            <Text style={styles.handleText}>{address ? ellipsify(address, 4) : 'PAPER DESK'}</Text>
           </View>
         </View>
       </View>
@@ -171,8 +172,8 @@ export function FeedFeature() {
         <View accessibilityRole="tablist" style={styles.tabTrack}>
           {(
             [
-              { id: 'open', label: `Open & Setups (${myOpenCalls.length})` },
-              { id: 'resolved', label: `Resolved (${resolvedCalls.length})` },
+              { id: 'open', label: 'Open', count: myOpenCalls.length },
+              { id: 'resolved', label: 'Settled', count: resolvedCalls.length },
             ] as const
           ).map((tab) => {
             const active = activeTab === tab.id
@@ -182,7 +183,9 @@ export function FeedFeature() {
                 onPress={() => setActiveTab(tab.id)}
                 style={[styles.tabPill, active ? styles.tabPillActive : null]}
               >
-                <Text style={[styles.tabLabel, active ? styles.tabLabelActive : styles.tabLabelIdle]}>{tab.label}</Text>
+                <Text style={[styles.tabLabel, active ? styles.tabLabelActive : styles.tabLabelIdle]}>
+                  {tab.label} {tab.count}
+                </Text>
               </Pressable>
             )
           })}
@@ -196,68 +199,76 @@ export function FeedFeature() {
               const pnl = computeCallDelta(call, mark)
               const bandMeta = call.side === 'range' && call.bandPct ? ` ${formatBandPct(call.bandPct)}` : ''
               return (
-                <DaylightCard crimsonBorder key={call.id} style={styles.openCard}>
+                <DaylightCard crimsonBorder key={call.id} rail style={styles.openCard}>
                   <View style={styles.openTop}>
-                    <View style={styles.liveRow}>
-                      <View style={styles.liveDot} />
-                      <Text style={styles.openTitle}>
-                        ${call.asset.toUpperCase()} · {sideLabel(call.side)}
-                        {bandMeta}
-                      </Text>
+                    <Text style={styles.openTitle}>
+                      ${call.asset.toUpperCase()} · {sideLabel(call.side)}
+                      {bandMeta}
+                    </Text>
+                    <View style={styles.openActions}>
+                      <WaxSealBadge label="OPEN" tone="orange" />
+                      <Pressable
+                        accessibilityLabel="Share this call"
+                        onPress={() => setShareCall(call)}
+                        style={styles.shareIconBtn}
+                      >
+                        <MaterialIcons color={colors.primary} name="ios-share" size={16} />
+                      </Pressable>
                     </View>
-                    <Text style={styles.openExpiry}>
-                      {call.horizon.toUpperCase()} · {whenText(call.expiresAt)}
+                  </View>
+
+                  <View>
+                    <Text style={styles.pnlKicker}>Since you sealed</Text>
+                    <Text
+                      style={[
+                        styles.pnlBig,
+                        {
+                          color: pnl == null ? colors.onSurfaceVariant : pnl >= 0 ? colors.success : colors.primary,
+                        },
+                      ]}
+                    >
+                      {pnl != null ? signed(pnl) : EMPTY}
                     </Text>
                   </View>
 
-                  <View style={styles.pnlRow}>
-                    <View>
-                      <Text style={styles.pnlKicker}>LIVE MARK PNL</Text>
-                      <Text
-                        style={[
-                          styles.pnlBig,
-                          {
-                            color: pnl == null ? colors.onSurfaceVariant : pnl >= 0 ? colors.success : colors.primary,
-                          },
-                        ]}
-                      >
-                        {pnl != null ? signed(pnl) : EMPTY}
-                      </Text>
+                  <View style={styles.receiptGrid}>
+                    <View style={styles.gridCol}>
+                      <Text style={styles.gridLabel}>Sealed at</Text>
+                      <Text style={styles.gridVal}>{shownPrice(call.price)}</Text>
                     </View>
-                    <View style={styles.markCol}>
-                      <Text style={styles.markLine}>Sealed {shownPrice(call.price)}</Text>
-                      <Text style={styles.markLine}>Mark {shownPrice(mark)}</Text>
+                    <View style={styles.gridCol}>
+                      <Text style={styles.gridLabel}>Now</Text>
+                      <Text style={styles.gridVal}>{shownPrice(mark)}</Text>
+                    </View>
+                    <View style={styles.gridCol}>
+                      <Text style={styles.gridLabel}>Time left</Text>
+                      <Text style={styles.gridVal}>{endsLabel(call.expiresAt)}</Text>
                     </View>
                   </View>
 
-                  <View style={styles.cardFooter}>
-                    <Pressable onPress={() => setInspectCall(call)}>
-                      <Text style={styles.memoLink}>Memo {ellipsify(call.tx, 4)} ↗</Text>
-                    </Pressable>
-                    <Pressable onPress={() => setShareCall(call)} style={styles.shareIconBtn}>
-                      <MaterialIcons color={colors.primary} name="ios-share" size={16} />
-                    </Pressable>
-                  </View>
+                  <Pressable accessibilityLabel="Inspect filing" onPress={() => setInspectCall(call)}>
+                    <Text style={styles.memoLink}>Inspect filing</Text>
+                  </Pressable>
                 </DaylightCard>
               )
             })}
 
             {myOpenCalls.length === 0 ? (
               <DaylightCard style={styles.emptyCard}>
-                <Text style={styles.emptyTitle}>No open theses sealed yet</Text>
+                <Text style={styles.emptyTitle}>No open calls</Text>
                 <Text style={styles.emptySub}>
-                  Tap any asset on Tape or below to seal a 15m–24h paper thesis on Solana Devnet.
+                  Open a name on Tape and seal a call. It stays here until the time is up.
                 </Text>
               </DaylightCard>
             ) : null}
 
             {/* Featured Resolved Receipt */}
             {featuredResolved ? (
-              <DaylightCard crimsonBorder style={styles.featuredCard}>
+              <DaylightCard crimsonBorder rail style={styles.featuredCard}>
                 <SheenSweep />
                 <View style={styles.featuredTop}>
                   <View style={styles.featuredLeft}>
-                    <Text style={styles.featuredHandle}>{ellipsify(featuredResolved.address, 4)} · Verified</Text>
+                    <Text style={styles.featuredHandle}>FORM 8-K</Text>
                     <Text style={styles.featuredAsset}>
                       ${featuredResolved.asset.toUpperCase()} · {sideLabel(featuredResolved.side)}
                     </Text>
@@ -276,22 +287,29 @@ export function FeedFeature() {
 
                 <View style={styles.receiptGrid}>
                   <View style={styles.gridCol}>
-                    <Text style={styles.gridLabel}>SEALED</Text>
+                    <Text style={styles.gridLabel}>Sealed at</Text>
                     <Text style={styles.gridVal}>{shownPrice(featuredResolved.price)}</Text>
                   </View>
                   <View style={styles.gridCol}>
-                    <Text style={styles.gridLabel}>EXPIRY</Text>
+                    <Text style={styles.gridLabel}>Closed at</Text>
                     <Text style={styles.gridVal}>{shownPrice(featuredResolved.resolvePrice)}</Text>
                   </View>
                   <View style={[styles.gridCol, styles.alignEnd]}>
-                    <Text style={styles.gridLabel}>RESULT</Text>
+                    <Text style={styles.gridLabel}>Move</Text>
                     <Text
                       style={[
                         styles.gridVal,
-                        { color: featuredResolved.result === 'win' ? colors.success : colors.primary },
+                        {
+                          color:
+                            featuredMove == null
+                              ? colors.onSurfaceVariant
+                              : featuredMove >= 0
+                                ? colors.success
+                                : colors.primary,
+                        },
                       ]}
                     >
-                      {resultLabel(featuredResolved.result).toUpperCase()}
+                      {featuredMove != null ? signed(featuredMove) : EMPTY}
                     </Text>
                   </View>
                 </View>
@@ -305,7 +323,7 @@ export function FeedFeature() {
                     onPress={() => router.push({ pathname: '/screener/[id]', params: { id: featuredResolved.asset } })}
                     style={styles.secondaryCta}
                   >
-                    <Text style={styles.secondaryCtaText}>Open Evidence</Text>
+                    <Text style={styles.secondaryCtaText}>Open tape</Text>
                   </Pressable>
                 </View>
               </DaylightCard>
@@ -313,24 +331,26 @@ export function FeedFeature() {
 
             {/* Opportunity Alerts from Live Screener */}
             <View style={styles.sectionHead}>
-              <Text style={styles.sectionTitle}>Opportunity Alerts</Text>
-              <Text style={styles.sectionHint}>TAP FOR EVIDENCE</Text>
+              <Text style={styles.sectionTitle}>Setups</Text>
+              <Text style={styles.sectionHint}>Open on Tape</Text>
             </View>
 
             {screener.isPending && !screener.data ? (
-              <ScreenerUiLoading label="Loading live setups…" />
+              <ScreenerUiLoading label="Loading prices…" />
             ) : screener.isError && !screener.data ? (
               <ScreenerUiError message={errorText(screener.error)} onRetry={() => void screener.refetch()} />
+            ) : !tapeReady ? (
+              <ScreenerUiLoading label={`Reading the ${tf} tape…`} />
             ) : (
               alerts.map((row) => {
-                const verdict = buildVerdict(row)
+                const verdict = buildVerdict(row, { tf })
                 const move = moveOf(row)
                 return (
                   <Pressable
                     key={`${row.universe}:${row.id}`}
                     onPress={() => router.push({ pathname: '/screener/[id]', params: { id: row.id } })}
                   >
-                    <DaylightCard style={styles.alertCard}>
+                    <DaylightCard rail style={styles.alertCard}>
                       <View style={styles.alertTop}>
                         <View style={styles.alertLeft}>
                           <Text style={styles.alertTicker}>${row.ticker}</Text>
@@ -358,19 +378,20 @@ export function FeedFeature() {
                           {move.label} {move.value}
                         </Text>
                       </View>
-                      <Text style={styles.alertWatch}>{verdict.watchNow}</Text>
+                      <Text numberOfLines={3} style={styles.alertWatch}>
+                        {verdict.watchNow}
+                      </Text>
                     </DaylightCard>
                   </Pressable>
                 )
               })
             )}
 
-            {/* CoinGecko Headlines */}
             {newsTargetsList.length > 0 ? (
               <View style={styles.stack}>
                 <View style={styles.sectionHead}>
-                  <Text style={styles.sectionTitle}>CoinGecko Headlines</Text>
-                  <Text style={styles.sectionHint}>LIVE WIRE</Text>
+                  <Text style={styles.sectionTitle}>Wire</Text>
+                  <Text style={styles.sectionHint}>CoinGecko</Text>
                 </View>
                 {newsTargetsList.map((target, idx) => {
                   const q = newsQueries[idx]
@@ -378,31 +399,39 @@ export function FeedFeature() {
                   const mood = q?.data?.mood
                   if (!q?.isPending && headlines.length === 0) return null
                   return (
-                    <DaylightCard key={target.coinId} style={styles.newsCard}>
+                    <DaylightCard key={target.coinId} rail style={styles.newsCard}>
                       <View style={styles.newsTop}>
                         <Text style={styles.alertTicker}>${target.ticker}</Text>
                         {mood && mood.total > 0 ? (
                           <Text style={styles.newsMood}>
-                            {moodLabel(mood.verdict)} · {mood.up}↑ {mood.down}↓
+                            {moodLabel(mood.verdict)} · {mood.up} up · {mood.down} down
                           </Text>
                         ) : null}
                       </View>
-                      {q?.isPending ? <Text style={styles.emptySub}>Loading headlines…</Text> : null}
-                      {headlines.slice(0, 2).map((h) => (
-                        <Pressable
-                          key={h.url}
-                          onPress={() => {
-                            if (h.url.startsWith('https://')) void Linking.openURL(h.url)
-                          }}
-                          style={styles.headlineItem}
-                        >
-                          <Text style={styles.headlineTitle}>{h.title}</Text>
-                          <Text style={styles.headlineMeta}>
-                            {h.source}
-                            {h.postedAt ? ` · ${h.postedAt}` : ''}
-                          </Text>
-                        </Pressable>
-                      ))}
+                      {q?.isPending ? <Text style={styles.emptySub}>Loading the wire…</Text> : null}
+                      {headlines.slice(0, 2).map((h) => {
+                        const when = postedLabel(h.postedAt)
+                        return (
+                          <Pressable
+                            accessibilityLabel={`Open wire: ${h.title}`}
+                            key={h.url}
+                            onPress={() =>
+                              setStory({
+                                ...h,
+                                ticker: target.ticker,
+                                mood: mood ? moodLabel(mood.verdict) : undefined,
+                              })
+                            }
+                            style={styles.wireItem}
+                          >
+                            <Text style={styles.wireMeta}>
+                              {h.source}
+                              {when ? ` · ${when}` : ''}
+                            </Text>
+                            <Text style={styles.wireTitle}>{h.title}</Text>
+                          </Pressable>
+                        )
+                      })}
                     </DaylightCard>
                   )
                 })}
@@ -414,34 +443,32 @@ export function FeedFeature() {
           <View style={styles.stack}>
             {!socialEnabled ? (
               <DaylightCard style={styles.emptyCard}>
-                <Text style={styles.emptyTitle}>Social service not configured</Text>
-                <Text style={styles.emptySub}>Set EXPO_PUBLIC_SOCIAL_URL to view sealed Devnet calls.</Text>
+                <Text style={styles.emptyTitle}>Calls aren't available on this build</Text>
+                <Text style={styles.emptySub}>They show up here once the desk can read them.</Text>
               </DaylightCard>
             ) : feedQuery.isPending ? (
-              <ScreenerUiLoading label="Loading sealed calls…" />
+              <ScreenerUiLoading label="Loading your calls…" />
             ) : resolvedCalls.length === 0 ? (
               <DaylightCard style={styles.emptyCard}>
-                <Text style={styles.emptyTitle}>No resolved calls yet</Text>
-                <Text style={styles.emptySub}>Resolved paper theses appear here automatically.</Text>
+                <Text style={styles.emptyTitle}>Nothing settled yet</Text>
+                <Text style={styles.emptySub}>A call lands here when its time is up.</Text>
               </DaylightCard>
             ) : (
               resolvedCalls.map((call) => {
                 const isWin = call.result === 'win'
                 const pnl = computeCallDelta(call, null)
                 return (
-                  <DaylightCard key={call.id} style={styles.historyRow}>
+                  <DaylightCard key={call.id} rail style={styles.historyRow}>
                     <Pressable onPress={() => setInspectCall(call)} style={styles.historyLeft}>
                       <Text style={styles.historyTitle}>
                         ${call.asset.toUpperCase()} · {sideLabel(call.side)}
                       </Text>
-                      <Text style={styles.historyMeta}>
-                        {whenText(call.at)} · Memo {ellipsify(call.tx, 4)}
-                      </Text>
+                      <Text style={styles.historyMeta}>Settled {postedLabel(call.at) || EMPTY}</Text>
                     </Pressable>
                     <View style={styles.historyRight}>
                       <View style={styles.alignEnd}>
                         <Text style={[styles.historyOutcome, { color: isWin ? colors.success : colors.primary }]}>
-                          {resultLabel(call.result).toUpperCase()}
+                          {resultLabel(call.result)}
                         </Text>
                         <Text
                           style={[
@@ -468,6 +495,19 @@ export function FeedFeature() {
         ) : null}
       </ScrollView>
 
+      <NewsPreview
+        author={story?.author}
+        image={story?.image}
+        mood={story?.mood}
+        onClose={() => setStory(null)}
+        postedAt={story?.postedAt}
+        source={story?.source ?? ''}
+        ticker={story?.ticker}
+        title={story?.title ?? ''}
+        url={story?.url ?? ''}
+        visible={story != null}
+      />
+
       <ReceiptDetailModal
         call={inspectCall}
         markPrice={inspectCall ? (priceByAsset.get(inspectCall.asset) ?? null) : null}
@@ -488,6 +528,16 @@ export function FeedFeature() {
   )
 }
 
+function endsLabel(iso: string | null | undefined): string {
+  if (!iso) return EMPTY
+  const time = Date.parse(iso)
+  if (!Number.isFinite(time)) return EMPTY
+  const hours = Math.round((time - Date.now()) / 3_600_000)
+  if (hours <= 0) return 'Time is up'
+  if (hours < 48) return `${hours}h`
+  return `${Math.round(hours / 24)}d`
+}
+
 const styles = StyleSheet.create({
   alertCard: { gap: 6 },
   alertLeft: { flex: 1, flexDirection: 'row', gap: 8, alignItems: 'baseline' },
@@ -497,19 +547,17 @@ const styles = StyleSheet.create({
   alertPrice: { color: colors.onSurface, fontFamily: fonts.monoBold, fontSize: 18, fontVariant: ['tabular-nums'] },
   alertTicker: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 17 },
   alertTop: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  alertWatch: { color: colors.onSurfaceVariant, fontFamily: fonts.body, fontSize: 12.5, lineHeight: 18 },
+  alertWatch: { color: colors.onSurfaceVariant, fontFamily: fonts.body, fontSize: 14, lineHeight: 20 },
   alignEnd: { alignItems: 'flex-end' },
-  cardFooter: {
-    alignItems: 'center',
-    borderTopColor: colors.hairline,
-    borderTopWidth: 1,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingTop: 10,
-  },
   emptyCard: { alignItems: 'center', gap: 4, paddingVertical: 22 },
-  emptySub: { color: colors.onSurfaceVariant, fontFamily: fonts.body, fontSize: 12.5, textAlign: 'center' },
-  emptyTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 15.5 },
+  emptySub: {
+    color: colors.onSurfaceVariant,
+    fontFamily: fonts.body,
+    fontSize: 14,
+    lineHeight: 20,
+    textAlign: 'center',
+  },
+  emptyTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 17 },
   featuredActions: {
     borderTopColor: colors.hairline,
     borderTopWidth: 1,
@@ -519,12 +567,17 @@ const styles = StyleSheet.create({
   },
   featuredAsset: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 20, marginTop: 2 },
   featuredCard: { gap: 12, overflow: 'hidden' },
-  featuredHandle: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 11 },
+  featuredHandle: {
+    color: colors.crimson,
+    fontFamily: fonts.monoBold,
+    fontSize: 11,
+    letterSpacing: 1.1,
+  },
   featuredLeft: { flex: 1 },
   featuredTop: { alignItems: 'center', flexDirection: 'row', gap: 10, justifyContent: 'space-between' },
   gridCol: { flex: 1, gap: 2 },
-  gridLabel: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 9.5 },
-  gridVal: { color: colors.onSurface, fontFamily: fonts.monoBold, fontSize: 13.5, fontVariant: ['tabular-nums'] },
+  gridLabel: { color: colors.onSurfaceVariant, fontFamily: fonts.body, fontSize: 12 },
+  gridVal: { color: colors.onSurface, fontFamily: fonts.monoBold, fontSize: 15, fontVariant: ['tabular-nums'] },
   handlePill: {
     backgroundColor: colors.surfaceContainerLowest,
     borderColor: colors.hairline,
@@ -536,33 +589,30 @@ const styles = StyleSheet.create({
   handleText: { color: colors.onSurface, fontFamily: fonts.mono, fontSize: 11 },
   headerLeft: { alignItems: 'center', flexDirection: 'row', gap: 10 },
   headerRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  headerSub: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 11 },
-  headerTitle: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 19 },
-  headlineItem: { borderTopColor: colors.hairline, borderTopWidth: 1, gap: 3, paddingTop: 8 },
-  headlineMeta: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10.5 },
-  headlineTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 14, lineHeight: 19 },
+  headerSub: {
+    color: colors.onSurfaceVariant,
+    fontFamily: fonts.monoBold,
+    fontSize: 10,
+    letterSpacing: 0.8,
+  },
+  headerTitle: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 22 },
+  openActions: { alignItems: 'center', flexDirection: 'row', gap: 8 },
   historyLeft: { flex: 1, gap: 2 },
-  historyMeta: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10.5 },
-  historyOutcome: { fontFamily: fonts.labelBold, fontSize: 10.5 },
+  historyMeta: { color: colors.onSurfaceVariant, fontFamily: fonts.body, fontSize: 12.5 },
+  historyOutcome: { fontFamily: fonts.labelBold, fontSize: 13 },
   historyPnl: { fontFamily: fonts.monoBold, fontSize: 14, fontVariant: ['tabular-nums'] },
   historyRight: { alignItems: 'center', flexDirection: 'row', gap: 10 },
   historyRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', padding: 13 },
-  historyTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 15 },
-  liveDot: { backgroundColor: colors.success, borderRadius: 999, height: 8, width: 8 },
-  liveRow: { alignItems: 'center', flexDirection: 'row', gap: 6 },
-  markCol: { alignItems: 'flex-end', gap: 2 },
-  markLine: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 11, fontVariant: ['tabular-nums'] },
-  memoLink: { color: colors.primary, fontFamily: fonts.monoBold, fontSize: 11 },
-  newsCard: { gap: 10 },
-  newsMood: { color: colors.primary, fontFamily: fonts.monoBold, fontSize: 11 },
+  historyTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 16 },
+  memoLink: { color: colors.primary, fontFamily: fonts.labelBold, fontSize: 14 },
+  newsCard: { gap: 12 },
+  newsMood: { color: colors.primary, fontFamily: fonts.body, fontSize: 13 },
   newsTop: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  openCard: { gap: 10 },
-  openExpiry: { color: colors.primary, fontFamily: fonts.mono, fontSize: 10.5 },
-  openTitle: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 17 },
+  openCard: { gap: 12 },
+  openTitle: { color: colors.onSurface, flex: 1, fontFamily: fonts.display, fontSize: 20 },
   openTop: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  pnlBig: { fontFamily: fonts.monoBold, fontSize: 28, fontVariant: ['tabular-nums'], lineHeight: 32 },
-  pnlKicker: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10 },
-  pnlRow: { alignItems: 'baseline', flexDirection: 'row', justifyContent: 'space-between' },
+  pnlBig: { fontFamily: fonts.monoBold, fontSize: 32, fontVariant: ['tabular-nums'], lineHeight: 36 },
+  pnlKicker: { color: colors.onSurfaceVariant, fontFamily: fonts.body, fontSize: 13 },
   primaryCta: {
     alignItems: 'center',
     backgroundColor: colors.primary,
@@ -596,8 +646,21 @@ const styles = StyleSheet.create({
   },
   secondaryCtaText: { color: colors.onSurface, fontFamily: fonts.labelBold, fontSize: 13.5 },
   sectionHead: { alignItems: 'baseline', flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
-  sectionHint: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10.5 },
-  sectionTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 16 },
+  sectionHint: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 11 },
+  wireItem: {
+    borderTopColor: colors.hairline,
+    borderTopWidth: 1,
+    gap: 3,
+    paddingTop: 10,
+  },
+  wireMeta: {
+    color: colors.onSurfaceVariant,
+    fontFamily: fonts.mono,
+    fontSize: 10.5,
+    letterSpacing: 0.3,
+  },
+  wireTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 15, lineHeight: 20 },
+  sectionTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 18 },
   shareCircle: {
     alignItems: 'center',
     backgroundColor: colors.crimsonSoft,

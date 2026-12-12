@@ -1,29 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Pressable, Text, View, type LayoutChangeEvent } from 'react-native'
 import * as Haptics from 'expo-haptics'
-import Animated, {
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withSpring,
-  withTiming,
-} from 'react-native-reanimated'
 
 import { colors, radii, space, typeScale } from '@/theme/theme'
 
 export function ScreenerUiModeSwitch({ pro, onChange }: { pro: boolean; onChange: (next: boolean) => void }) {
-  const reduced = useReducedMotion()
   const [segment, setSegment] = useState(0)
-  const progress = useSharedValue(pro ? 1 : 0)
-
-  useEffect(() => {
-    const next = pro ? 1 : 0
-    progress.value = reduced ? withTiming(next, { duration: 150 }) : withSpring(next, { damping: 18, stiffness: 180 })
-  }, [pro, progress, reduced])
-
-  const indicator = useAnimatedStyle(() => ({
-    transform: [{ translateX: progress.value * segment }],
-  }))
 
   const select = (next: boolean) => {
     if (next === pro) return
@@ -38,7 +20,10 @@ export function ScreenerUiModeSwitch({ pro, onChange }: { pro: boolean; onChange
 
   return (
     <View accessibilityRole="tablist" onLayout={onLayout} style={styles.track}>
-      <Animated.View style={[styles.indicator, { width: segment }, indicator]} />
+      <View
+        pointerEvents="none"
+        style={[styles.indicator, { width: segment, transform: [{ translateX: pro ? segment : 0 }] }]}
+      />
       <Pressable
         accessibilityRole="tab"
         accessibilityState={{ selected: !pro }}

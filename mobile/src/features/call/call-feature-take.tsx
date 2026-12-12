@@ -41,6 +41,7 @@ import {
   type StoredCall,
 } from '@/lib/call'
 import { SOCIAL_BASE_URL } from '@/lib/config'
+import { horizonForMarketTf, marketTfForHorizon, type MarketTf } from '@/lib/timeframe'
 import { explorerTx } from '@/lib/verify'
 import { colors, fonts, radii } from '@/theme/theme'
 import { ResolvedCall } from './call-feature-share'
@@ -53,6 +54,7 @@ const MIN_LAMPORTS_FOR_MEMO = 10_000n
 const SIDES: {
   side: SealableSide
   title: string
+  hint: string
   icon: IconName
   activeBg: string
   activeBorder: string
@@ -60,7 +62,8 @@ const SIDES: {
 }[] = [
   {
     side: 'long',
-    title: 'Bullish',
+    title: 'Up',
+    hint: 'Price goes up',
     icon: 'trending-up',
     activeBg: colors.successContainer,
     activeBorder: colors.success,
@@ -68,7 +71,8 @@ const SIDES: {
   },
   {
     side: 'range',
-    title: 'Range',
+    title: 'Flat',
+    hint: 'Price stays near here',
     icon: 'drag-handle',
     activeBg: colors.warningContainer,
     activeBorder: colors.warning,
@@ -76,7 +80,8 @@ const SIDES: {
   },
   {
     side: 'short',
-    title: 'Bearish',
+    title: 'Down',
+    hint: 'Price goes down',
     icon: 'trending-down',
     activeBg: colors.errorContainer,
     activeBorder: colors.primary,
@@ -87,9 +92,9 @@ const SIDES: {
 type Step = 'idle' | 'memo' | 'confirm' | 'save'
 
 const STEP_TEXT: Record<Exclude<Step, 'idle'>, string> = {
-  memo: 'Approve Memo in your wallet…',
-  confirm: 'Confirming on Solana devnet…',
-  save: 'Recording sealed thesis…',
+  memo: 'Approve the signature in your wallet…',
+  confirm: 'Confirming on Solana…',
+  save: 'Saving the call…',
 }
 
 async function scheduleLocalExpiryReminder(call: StoredCall, displayTicker: string) {
@@ -101,7 +106,7 @@ async function scheduleLocalExpiryReminder(call: StoredCall, displayTicker: stri
     await Notifications.scheduleNotificationAsync({
       content: {
         title: `MacroStrategy · $${displayTicker} thesis expired`,
-        body: `Your ${call.horizon} ${sideLabel(call.side)} thesis reached expiry. Open Theses to check the CoinGecko print.`,
+        body: `Your ${call.horizon} ${sideLabel(call.side)} call reached its time. Open Theses to see the CoinGecko price.`,
         data: { asset: call.asset, callId: call.id },
       },
       trigger: {
@@ -179,6 +184,8 @@ export function CallFeatureTake({
   note,
   rwa,
   engine,
+  marketTf,
+  onMarketTf,
   highRiskWarning = null,
 }: {
   assetId: string
@@ -188,6 +195,8 @@ export function CallFeatureTake({
   note: string
   rwa: boolean
   engine: CallSide
+  marketTf: MarketTf
+  onMarketTf: (tf: MarketTf) => void
   highRiskWarning?: string | null
 }) {
   const wallet = useMobileWallet()
@@ -198,7 +207,7 @@ export function CallFeatureTake({
   const initialSide: SealableSide = engine === 'long' || engine === 'short' ? engine : 'range'
 
   const [selectedSide, setSelectedSide] = useState<SealableSide>(initialSide)
-  const [horizon, setHorizon] = useState<CallHorizon>('1h')
+  const horizon: CallHorizon = horizonForMarketTf(marketTf)
   const [latestCreated, setLatestCreated] = useState<StoredCall | null>(null)
   const [step, setStep] = useState<Step>('idle')
   const [error, setError] = useState<string | null>(null)
@@ -230,12 +239,13 @@ export function CallFeatureTake({
 
   const engineNormalized: SealableSide | 'wait' = engine === 'wait' ? 'range' : engine
   const backingEngine = selectedSide === engineNormalized
+  const readWord = engine === 'long' ? 'Up' : engine === 'short' ? 'Down' : 'Flat'
   const stanceModeText =
     engine === 'wait'
-      ? `Engine stance: Range / Wait · Your stance: ${sideLabel(selectedSide)}`
+      ? `The ${marketTf} read has no side. You picked ${sideLabel(selectedSide)}.`
       : backingEngine
-        ? `Back Engine (${sideLabel(engine)})`
-        : `Challenge Engine (${sideLabel(engine)} → ${sideLabel(selectedSide)})`
+        ? `Same side as the ${marketTf} read.`
+        : `You picked ${sideLabel(selectedSide)}. The ${marketTf} read is ${readWord}.`
 
   const rulePreview = resolutionRuleText({
     side: selectedSide,
@@ -308,8 +318,8 @@ export function CallFeatureTake({
         <View style={styles.headerLeft}>
           <ChairmanFlame size="md" variant="stamp" />
           <View>
-            <Text style={styles.title}>Seal Thesis</Text>
-            <Text style={styles.subtitle}>1-Tap MWA Memo · Devnet · {horizon}</Text>
+            <Text style={styles.title}>Seal this call</Text>
+            <Text style={styles.subtitle}>Paper only. Resolves in {horizon}. No funds move.</Text>
           </View>
         </View>
         <View style={styles.pricePill}>
@@ -353,7 +363,7 @@ export function CallFeatureTake({
 
       {/* Horizon Selector: 15m | 1h | 4h | 24h */}
       <View style={styles.horizonRow}>
-        <Text style={styles.horizonKicker}>EXPIRY</Text>
+        <Text style={styles.horizonKicker}>TIME</Text>
         <View style={styles.horizonPills}>
           {HORIZONS.map((h) => {
             const active = horizon === h
@@ -361,7 +371,7 @@ export function CallFeatureTake({
               <Pressable
                 key={h}
                 onPress={() => {
-                  setHorizon(h)
+                  onMarketTf(marketTfForHorizon(h))
                   void Haptics.selectionAsync()
                 }}
                 style={[styles.horizonChip, active ? styles.horizonChipOn : styles.horizonChipOff]}
@@ -395,11 +405,9 @@ export function CallFeatureTake({
               <Text style={[styles.dirLabel, { color: active ? item.activeText : colors.onSurface }]}>
                 {item.title}
               </Text>
-              {item.side === 'range' ? (
-                <Text style={[styles.dirSub, { color: active ? item.activeText : colors.onSurfaceVariant }]}>
-                  {formatBandPct(bandPct)}
-                </Text>
-              ) : null}
+              <Text style={[styles.dirSub, { color: active ? item.activeText : colors.onSurfaceVariant }]}>
+                {item.side === 'range' ? `Within ${formatBandPct(bandPct)}` : item.hint}
+              </Text>
             </Pressable>
           )
         })}
@@ -443,7 +451,7 @@ export function CallFeatureTake({
         >
           <MaterialIcons color="#FFFFFF" name="verified" size={18} />
           <Text style={styles.primaryBtnText}>
-            {step !== 'idle' ? STEP_TEXT[step] : `Seal ${horizon} ${sideLabel(selectedSide)} on Solana`}
+            {step !== 'idle' ? STEP_TEXT[step] : `Seal ${sideLabel(selectedSide)} for ${horizon}`}
           </Text>
         </Pressable>
       )}

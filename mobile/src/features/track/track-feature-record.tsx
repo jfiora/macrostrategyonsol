@@ -7,7 +7,7 @@ import * as Haptics from 'expo-haptics'
 import { useMobileWallet } from '@wallet-ui/react-native-kit'
 
 import { ChairmanFlame } from '@/features/design/ui/chairman-flame'
-import { CyberDotsBackdrop, DaylightCard, SheenSweep } from '@/features/design/ui/macro-brand-lockup'
+import { CyberDotsBackdrop, DaylightCard, GradientBackdrop, SheenSweep } from '@/features/design/ui/macro-brand-lockup'
 import { ScreenerUiError, ScreenerUiLoading } from '@/features/screener/ui/screener-ui-state'
 import { useSeekerStatus } from '@/features/seeker/use-seeker-sgt'
 import { useSkrDomain, useSkrDomains } from '@/features/seeker/use-skr-domain'
@@ -15,12 +15,12 @@ import { ellipsify } from '@/features/wallet/util/ellipsify'
 import { SOCIAL_BASE_URL } from '@/lib/config'
 import { EMPTY } from '@/lib/format'
 import { fetchBoard, fetchFeed, formatHit, type Score } from '@/lib/track'
-import { colors, fonts, radii } from '@/theme/theme'
+import { brand, colors, fonts, radii } from '@/theme/theme'
 
 function scoreText(score: Score): string {
   const rate = formatHit(score.hitRate, score.n)
   if (rate !== EMPTY) return rate
-  return `— · N=${score.n}`
+  return `- · N=${score.n}`
 }
 
 /**
@@ -105,7 +105,7 @@ export function TrackFeatureRecord() {
             <ChairmanFlame size="md" variant="wave" />
             <View>
               <Text style={styles.headerTitle}>Ranks</Text>
-              <Text style={styles.headerSub}>ENGINE VS. COMMUNITY · PAPER</Text>
+              <Text style={styles.headerSub}>FORM 8-K · ENGINE VS COMMUNITY</Text>
             </View>
           </View>
 
@@ -151,7 +151,11 @@ export function TrackFeatureRecord() {
         </View>
 
         {/* Your Edge vs Engine Spotlight */}
-        <DaylightCard crimsonBorder style={styles.spotlightCard}>
+        <View style={styles.spotlightCard}>
+          <GradientBackdrop
+            borderRadius={20}
+            stops={[brand.obsidianHotStart, brand.obsidianHotMid, brand.obsidianHotEnd]}
+          />
           <SheenSweep />
           <View style={styles.spotlightHead}>
             <Text style={styles.spotlightHandle}>
@@ -169,7 +173,7 @@ export function TrackFeatureRecord() {
           <View style={styles.spotlightGrid}>
             <View style={styles.gridCol}>
               <Text style={styles.gridLabel}>YOUR RECORD</Text>
-              <Text style={styles.gridVal}>{myAuditor ? scoreText(myAuditor) : `— · N=0`}</Text>
+              <Text style={styles.gridVal}>{myAuditor ? scoreText(myAuditor) : `- · N=0`}</Text>
             </View>
             <View style={styles.gridCol}>
               <Text style={styles.gridLabel}>ENGINE</Text>
@@ -180,7 +184,7 @@ export function TrackFeatureRecord() {
               <Text style={styles.gridVal}>{auditors.length}</Text>
             </View>
           </View>
-        </DaylightCard>
+        </View>
 
         {!enabled ? (
           <DaylightCard style={styles.emptyCard}>
@@ -294,8 +298,8 @@ const styles = StyleSheet.create({
   emptyTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 15.5 },
   footerText: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 11, textAlign: 'center' },
   gridCol: { flex: 1, gap: 2 },
-  gridLabel: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10 },
-  gridVal: { color: colors.onSurface, fontFamily: fonts.monoBold, fontSize: 18, fontVariant: ['tabular-nums'] },
+  gridLabel: { color: 'rgba(255, 213, 223, 0.72)', fontFamily: fonts.mono, fontSize: 10, letterSpacing: 0.6 },
+  gridVal: { color: '#FFFFFF', fontFamily: fonts.monoBold, fontSize: 18, fontVariant: ['tabular-nums'] },
   headerLeft: { alignItems: 'center', flexDirection: 'row', gap: 10 },
   headerRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
   headerSub: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10.5 },
@@ -327,17 +331,24 @@ const styles = StyleSheet.create({
   rowsStack: { gap: 8 },
   screen: { backgroundColor: colors.background, flex: 1 },
   scrollBody: { gap: 16, paddingHorizontal: 16, paddingTop: 14 },
-  spotlightCard: { gap: 12, overflow: 'hidden' },
+  spotlightCard: {
+    borderColor: 'rgba(255, 107, 0, 0.28)',
+    borderRadius: 20,
+    borderWidth: 1,
+    gap: 12,
+    overflow: 'hidden',
+    padding: 16,
+  },
   spotlightGrid: {
-    backgroundColor: colors.surfaceContainerLow,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
     borderRadius: radii.base,
     flexDirection: 'row',
     gap: 8,
     padding: 12,
   },
-  spotlightHandle: { color: colors.primary, fontFamily: fonts.monoBold, fontSize: 11.5 },
-  spotlightHead: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  spotlightResolved: { color: colors.success, fontFamily: fonts.monoBold, fontSize: 11 },
+  spotlightHandle: { color: brand.amberGold, flex: 1, fontFamily: fonts.monoBold, fontSize: 11.5 },
+  spotlightHead: { alignItems: 'center', flexDirection: 'row', gap: 8, justifyContent: 'space-between' },
+  spotlightResolved: { color: brand.mintGlow, fontFamily: fonts.monoBold, fontSize: 11 },
   stickyHeader: {
     backgroundColor: 'rgba(255, 255, 255, 0.9)',
     borderBottomColor: colors.hairline,

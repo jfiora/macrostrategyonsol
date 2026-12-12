@@ -358,12 +358,26 @@ export function DaylightCard({
   children,
   style,
   crimsonBorder = false,
+  rail = false,
 }: {
   children: ReactNode
   style?: StyleProp<ViewStyle>
   crimsonBorder?: boolean
+  /** Bitcoin-orange filing rail. Marks a receipt, not a journal card. */
+  rail?: boolean
 }) {
-  return <View style={[styles.daylightCard, crimsonBorder ? styles.daylightCardCrimson : null, style]}>{children}</View>
+  return (
+    <View
+      style={[
+        styles.daylightCard,
+        crimsonBorder ? styles.daylightCardCrimson : null,
+        rail ? styles.daylightRail : null,
+        style,
+      ]}
+    >
+      {children}
+    </View>
+  )
 }
 
 const styles = StyleSheet.create({
@@ -379,6 +393,10 @@ const styles = StyleSheet.create({
   daylightCardCrimson: {
     borderColor: 'rgba(184, 29, 43, 0.25)',
     boxShadow: '0 12px 36px rgba(147, 0, 25, 0.09)',
+  },
+  daylightRail: {
+    borderLeftColor: brand.btcOrange,
+    borderLeftWidth: 3,
   },
   form8kBadge: {
     backgroundColor: colors.crimsonSoft,

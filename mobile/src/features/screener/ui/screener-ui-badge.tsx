@@ -1,13 +1,13 @@
 import { Text, View } from 'react-native'
 
-import type { Stance } from '@/lib/verdict'
+import { plainSide, type Stance } from '@/lib/verdict'
 import { colors, radii, space, stanceTone, typeScale } from '@/theme/theme'
 
 export function ScreenerUiBadge({ stance }: { stance: Stance }) {
   const tone = stanceTone[stance]
   return (
-    <View accessibilityLabel={`Verdict ${stance}`} style={[styles.chip, { backgroundColor: tone.bg }]}>
-      <Text style={[styles.label, { color: tone.fg }]}>{stance}</Text>
+    <View accessibilityLabel={`Read ${plainSide(stance)}`} style={[styles.chip, { backgroundColor: tone.bg }]}>
+      <Text style={[styles.label, { color: tone.fg }]}>{plainSide(stance)}</Text>
     </View>
   )
 }

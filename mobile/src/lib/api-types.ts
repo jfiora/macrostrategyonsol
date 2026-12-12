@@ -240,6 +240,10 @@ export type NewsHeadline = {
   url: string
   source: string
   postedAt: string
+  /** Present when CoinGecko sent an https image. */
+  image?: string
+  /** Present when CoinGecko sent a byline. */
+  author?: string
 }
 
 export type NewsMood = {

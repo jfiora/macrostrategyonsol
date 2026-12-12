@@ -128,7 +128,7 @@ export function ReceiptDetailModal({
                 }}
                 style={({ pressed }) => [styles.secondaryBtn, pressed ? styles.pressed : null]}
               >
-                <Text style={styles.secondaryText}>Open Evidence</Text>
+                <Text style={styles.secondaryText}>Read</Text>
               </Pressable>
             ) : null}
           </View>

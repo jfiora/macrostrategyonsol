@@ -25,24 +25,22 @@ export function FollowFeature({ assetId }: { assetId: string }) {
   const version = useSyncExternalStore(subscribeFollows, followSnapshot, followSnapshot)
   const following = version >= 0 ? readFollowed(address, assetId) || readFollowed(DEVICE_FOLLOWS, assetId) : false
 
-  const { busyAsset, error, pushStatus, toggleFollow } = useFollowSync()
+  const { busyAsset, error, toggleFollow } = useFollowSync()
   const busy = busyAsset === assetId
 
   return (
     <DaylightCard style={styles.card}>
       <View style={styles.row}>
         <View style={styles.textCol}>
-          <Text style={styles.title}>{following ? 'Pinned to Brief' : 'Pin to Brief'}</Text>
+          <Text style={styles.title}>{following ? 'On your list' : 'Add to your list'}</Text>
           <Text style={styles.body}>
             {account
-              ? pushStatus === 'synced'
-                ? 'Synced with your wallet. Alerts fire when this asset leaves WAIT or a thesis resolves.'
-                : 'Adds this asset to Brief and syncs alerts with your connected wallet.'
-              : 'Adds this asset to your Brief swipe deck. Connect a wallet to sync server push alerts.'}
+              ? 'Shows this name in your swipe deck, and pings you when the read changes or a call resolves.'
+              : 'Shows this name in your swipe deck. Connect a wallet to get the ping on this phone.'}
           </Text>
         </View>
         <Pressable
-          accessibilityLabel={following ? 'Unpin from Brief' : 'Pin to Brief'}
+          accessibilityLabel={following ? 'Remove from your list' : 'Add to your list'}
           accessibilityRole="button"
           disabled={busy}
           onPress={() => void toggleFollow(assetId, !following, { registerPush: true })}
@@ -59,7 +57,7 @@ export function FollowFeature({ assetId }: { assetId: string }) {
             size={18}
           />
           <Text style={[styles.buttonLabel, { color: following ? '#FFFFFF' : colors.onSurface }]}>
-            {busy ? 'Syncing…' : following ? 'Pinned' : 'Pin'}
+            {busy ? 'Saving…' : following ? 'Added' : 'Add'}
           </Text>
         </Pressable>
       </View>

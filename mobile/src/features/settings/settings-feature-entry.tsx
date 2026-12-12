@@ -185,7 +185,9 @@ export function SettingsFeatureEntry() {
                   <MaterialIcons color={colors.primary} name="verified" size={16} />
                 ) : null}
               </View>
-              <Text style={styles.headerSub}>{myRank != null ? `Rank #${myRank}` : cluster.label} · Paper Audit</Text>
+              <Text style={styles.headerSub}>
+                {myRank != null ? `RANK #${myRank}` : cluster.label} · CONVICTION TREASURY
+              </Text>
             </View>
           </View>
 
@@ -229,7 +231,7 @@ export function SettingsFeatureEntry() {
         {section === 'overview' ? (
           <View style={styles.stack}>
             {/* Hero Win-Rate Ring Card */}
-            <DaylightCard crimsonBorder style={styles.heroCard}>
+            <DaylightCard crimsonBorder rail style={styles.heroCard}>
               <SheenSweep />
               <View style={styles.ringWrap}>
                 <WinRateRingSvg pct={winRatePct} size={80} />
@@ -254,7 +256,7 @@ export function SettingsFeatureEntry() {
 
             {/* Best Call Spotlight */}
             {bestCall ? (
-              <DaylightCard crimsonBorder style={styles.bestCard}>
+              <DaylightCard crimsonBorder rail style={styles.bestCard}>
                 <View style={styles.bestLeft}>
                   <Text style={styles.bestKicker}>TOP SEALED THESIS</Text>
                   <View style={styles.bestTitleRow}>

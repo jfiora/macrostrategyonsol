@@ -2,7 +2,7 @@ import MaterialIcons from '@expo/vector-icons/MaterialIcons'
 import { useQuery } from '@tanstack/react-query'
 import { useRouter } from 'expo-router'
 import { useMemo, useState, useSyncExternalStore } from 'react'
-import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { Gesture, GestureDetector } from 'react-native-gesture-handler'
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -12,7 +12,7 @@ import { useMobileWallet } from '@wallet-ui/react-native-kit'
 import { setImmersiveBrief, useImmersiveBrief } from '@/features/design/data-access/ui-state-store'
 import { GradientBackdrop, RadialGlow } from '@/features/design/ui/macro-brand-lockup'
 import { SmcChartSvg, WaveSparklineSvg } from '@/features/design/ui/sparkline-svg'
-import { WalletConnectModal } from '@/features/design/ui/wallet-connect-modal'
+import { NewsPreview } from '@/features/feed/news-preview'
 import {
   DEVICE_FOLLOWS,
   followSnapshot,
@@ -22,12 +22,15 @@ import {
 import { useFollowSync } from '@/features/follow/use-follow-sync'
 import { errorText, fetchJson, useScreener, useTape } from '@/features/screener/data-access/api-client'
 import { ScreenerUiError, ScreenerUiLoading } from '@/features/screener/ui/screener-ui-state'
-import type { NewsResponse, ScreenerRow, TapeTimeframe } from '@/lib/api-types'
+import { TimeframeSelector } from '@/features/screener/ui/timeframe-selector'
+import type { NewsHeadline, NewsResponse, ScreenerRow } from '@/lib/api-types'
 import { pickDeck } from '@/lib/deck'
 import { moodLabel } from '@/lib/digest'
-import { EMPTY, compactUsd, reserveUsd, usd } from '@/lib/format'
+import { postedLabel } from '@/lib/news-excerpt'
+import { EMPTY, compactUsd, reserveUsd, signed, usd } from '@/lib/format'
 import { liquidityText, moveOf, priceText, sourceLabel, tapePath, topDriver } from '@/lib/screener'
-import { briefRows, buildVerdict } from '@/lib/verdict'
+import { useMarketTf } from '@/lib/timeframe-store'
+import { briefRows, buildVerdict, withTapeRead } from '@/lib/verdict'
 import { brand, fonts, radii } from '@/theme/theme'
 
 /**
@@ -45,14 +48,15 @@ export function TrackFeatureFeed() {
   const { toggleFollow } = useFollowSync()
 
   const followVersion = useSyncExternalStore(subscribeFollows, followSnapshot, followSnapshot)
-  const screener = useScreener('all')
+  const [tf, setTf] = useMarketTf()
+  const screener = useScreener('all', tf)
+  const tapeReady = Boolean(screener.data) && !screener.isPlaceholderData
   const immersive = useImmersiveBrief()
 
   const [activeIndex, setActiveIndex] = useState(0)
-  const [briefTf, setBriefTf] = useState<TapeTimeframe>('1d')
   const [showManageDrawer, setShowManageDrawer] = useState(false)
-  const [showWalletModal, setShowWalletModal] = useState(false)
   const [pickerFilter, setPickerFilter] = useState<'rwa' | 'all'>('rwa')
+  const [story, setStory] = useState<NewsHeadline | null>(null)
 
   const allRows = useMemo(() => screener.data?.rows ?? [], [screener.data])
 
@@ -72,7 +76,7 @@ export function TrackFeatureFeed() {
   const safeIndex = cards.length > 0 ? activeIndex % cards.length : 0
   const activeRow: ScreenerRow | null = cards[safeIndex] ?? null
 
-  const tape = useTape(activeRow ? tapePath(activeRow, briefTf) : null)
+  const tape = useTape(activeRow ? tapePath(activeRow, tf) : null)
   const newsQuery = useQuery({
     queryKey: ['api', `/news?coin=${activeRow?.coinId ?? ''}`],
     enabled: immersive && Boolean(activeRow?.coinId),
@@ -142,7 +146,14 @@ export function TrackFeatureFeed() {
   const paddedIdx = String(safeIndex + 1).padStart(2, '0')
   const paddedTotal = String(Math.max(1, cards.length)).padStart(2, '0')
 
-  const activeVerdict = activeRow ? buildVerdict(activeRow) : null
+  const tapeMatches = tape.data?.tf === tf
+  const activeVerdict =
+    activeRow && (tapeMatches || tapeReady)
+      ? buildVerdict(tapeMatches ? withTapeRead(activeRow, tape.data, tf) : activeRow, {
+          tf,
+          htf: tapeMatches ? (tape.data?.engineV2?.htfBias ?? null) : null,
+        })
+      : null
   const activeMove = activeRow ? moveOf(activeRow) : null
   const newsData = newsQuery.data
 
@@ -175,10 +186,6 @@ export function TrackFeatureFeed() {
         </View>
 
         <View style={styles.topBarRight}>
-          <Pressable onPress={() => setShowWalletModal(true)} style={styles.walletLink}>
-            <Text style={styles.walletLinkText}>{account ? 'Wallet ✓' : 'Wallet'}</Text>
-          </Pressable>
-
           <Pressable
             onPress={() => setShowManageDrawer(true)}
             style={({ pressed }) => [styles.tickersBtn, pressed ? styles.pressed : null]}
@@ -189,13 +196,17 @@ export function TrackFeatureFeed() {
         </View>
       </View>
 
+      <View style={styles.tfBar}>
+        <TimeframeSelector fill onChange={setTf} tone="dark" value={tf} />
+      </View>
+
       {/* CENTERED MONOLITH STAGE */}
       <View style={styles.deckStage}>
         {screener.isPending && !screener.data ? (
           <ScreenerUiLoading label="Loading Brief deck…" />
         ) : screener.isError && !screener.data ? (
           <ScreenerUiError message={errorText(screener.error)} onRetry={() => void screener.refetch()} />
-        ) : !activeRow || !activeVerdict || !activeMove ? (
+        ) : !activeRow || !activeMove ? (
           <View style={styles.emptyWrap}>
             <Text style={styles.emptyTitle}>No assets in Brief</Text>
             <Text style={styles.emptySub}>Tap Tickers above to pin assets or pull Tape to refresh.</Text>
@@ -230,7 +241,7 @@ export function TrackFeatureFeed() {
                     <View style={styles.heroRow}>
                       <Text style={styles.heroTicker}>${activeRow.ticker}</Text>
                       <Text style={[styles.stanceTag, { color: stanceAccentColor }]}>
-                        {activeVerdict.stance} {activeRow.convictionScore > 0 ? `${activeRow.convictionScore}` : ''}
+                        {activeVerdict?.plain ?? '…'}
                       </Text>
                     </View>
 
@@ -268,26 +279,28 @@ export function TrackFeatureFeed() {
 
                   {/* 4. Unboxed Verdict Prose */}
                   <Text numberOfLines={2} style={styles.verdictProse}>
-                    {activeVerdict.watchNow}
+                    {activeVerdict?.watchNow ?? `Reading the ${tf} tape…`}
                   </Text>
 
                   {/* 5. Razor-Clean 3-Column Hairline Metrics */}
                   <View style={styles.metricsStrip}>
                     <View style={styles.metricCell}>
-                      <Text style={[styles.metricLabel, { color: brand.mintGlow }]}>ENTRY</Text>
+                      <Text style={[styles.metricLabel, { color: brand.mintGlow }]}>
+                        {activeRow.universe === 'rwa' ? 'SINCE FRIDAY' : '24H'}
+                      </Text>
                       <Text numberOfLines={1} style={styles.metricValue}>
-                        {usd(tape.data?.reading?.entry ?? activeRow.entry)}
+                        {activeRow.universe === 'rwa' ? signed(activeRow.gapPct) : signed(activeRow.change24h)}
                       </Text>
                     </View>
                     <View style={[styles.metricCell, styles.metricDivider]}>
-                      <Text style={[styles.metricLabel, { color: brand.amberWarn }]}>LEVEL</Text>
+                      <Text style={[styles.metricLabel, { color: brand.amberWarn }]}>NOW</Text>
                       <Text numberOfLines={1} style={styles.metricValue}>
-                        {usd(tape.data?.reading?.level ?? activeRow.level)}
+                        {priceText(activeRow)}
                       </Text>
                     </View>
                     <View style={[styles.metricCell, styles.metricDivider]}>
                       <Text style={[styles.metricLabel, { color: brand.briefRose }]}>
-                        {activeRow.universe === 'rwa' ? 'RESERVE' : '24H VOL'}
+                        {activeRow.universe === 'rwa' ? 'POOL' : 'VOLUME'}
                       </Text>
                       <Text numberOfLines={1} style={styles.metricValue}>
                         {activeRow.universe === 'rwa' ? liquidityText(activeRow) : compactUsd(activeRow.volume24h)}
@@ -301,7 +314,7 @@ export function TrackFeatureFeed() {
                     style={({ pressed }) => [styles.sealCta, pressed ? styles.pressed : null]}
                   >
                     <MaterialIcons color="#7D0016" name="verified" size={18} />
-                    <Text style={styles.sealCtaText}>Seal Thesis on ${activeRow.ticker}</Text>
+                    <Text style={styles.sealCtaText}>Seal ${activeRow.ticker}</Text>
                   </Pressable>
                   <Text style={styles.cardDisclaimer}>
                     {activeRow.universe === 'rwa' || activeRow.source === 'coingecko-spot' ? 'Proxy print · ' : ''}
@@ -331,7 +344,7 @@ export function TrackFeatureFeed() {
               style={[styles.swipeUpBtn, { marginBottom: Math.max(insets.bottom, 12) + 84 }]}
             >
               <MaterialIcons color={brand.roseNeg} name="keyboard-double-arrow-up" size={18} />
-              <Text style={styles.swipeUpText}>SWIPE UP FOR FULL BRIEF</Text>
+              <Text style={styles.swipeUpText}>More on this</Text>
             </Pressable>
           </>
         )}
@@ -344,7 +357,7 @@ export function TrackFeatureFeed() {
         transparent={false}
         visible={immersive && activeRow != null}
       >
-        {activeRow && activeVerdict && activeMove ? (
+        {activeRow && activeMove ? (
           <View style={styles.immersiveRoot}>
             <RadialGlow color="#DC143C" opacity={0.32} size={420} style={styles.immersiveGlow} />
 
@@ -398,11 +411,11 @@ export function TrackFeatureFeed() {
 
                 <View style={styles.tfRow}>
                   {(['15m', '1h', '4h', '1d'] as const).map((item) => {
-                    const active = briefTf === item
+                    const active = tf === item
                     return (
                       <Pressable
                         key={item}
-                        onPress={() => setBriefTf(item)}
+                        onPress={() => setTf(item)}
                         style={[styles.tfChip, active ? styles.tfChipOn : styles.tfChipOff]}
                       >
                         <Text style={[styles.tfText, active ? styles.tfTextOn : styles.tfTextOff]}>{item}</Text>
@@ -416,14 +429,13 @@ export function TrackFeatureFeed() {
                     candleTimes={candleTimes}
                     dark
                     entry={tape.data?.reading?.entry ?? activeRow.entry}
-                    height={160}
                     level={tape.data?.reading?.level ?? activeRow.level}
                     paint={tape.data?.reading?.paint}
                     points={candlePoints}
                   />
                 ) : (
                   <Text style={styles.newsMuted}>
-                    No {briefTf} candle series available for ${activeRow.ticker}.
+                    No {tf} candle series available for ${activeRow.ticker}.
                   </Text>
                 )}
               </View>
@@ -432,41 +444,37 @@ export function TrackFeatureFeed() {
               <View style={styles.invalidationBox}>
                 <GradientBackdrop borderRadius={16} diagonal={false} stops={['#3D040F', '#1A0206']} />
                 <View style={styles.invalidationTop}>
-                  <Text style={styles.invalidationLabel}>WHAT TO WATCH NOW</Text>
-                  <Text style={styles.invalidationLevel}>{activeVerdict.stance}</Text>
+                  <Text style={styles.invalidationLabel}>THE READ</Text>
+                  <Text style={styles.invalidationLevel}>{activeVerdict?.plain ?? '…'}</Text>
                 </View>
-                <Text style={styles.invalidationBody}>{activeVerdict.watchNow}</Text>
+                <Text style={styles.invalidationBody}>{activeVerdict?.watchNow ?? `Reading the ${tf} tape…`}</Text>
                 {activeRow.risk ? <Text style={styles.invalidationRisk}>{activeRow.risk}</Text> : null}
               </View>
 
               {/* Technical & Onchain Telemetry Grid */}
               <View style={styles.immersiveSection}>
                 <View style={styles.telemetryHead}>
-                  <Text style={styles.telemetryKicker}>TECHNICAL &amp; ONCHAIN TELEMETRY</Text>
+                  <Text style={styles.telemetryKicker}>THE NUMBERS</Text>
                   <Text style={styles.telemetryDriver}>{topDriver(activeRow.factors)}</Text>
                 </View>
 
                 <View style={styles.telemetryGrid}>
                   <View style={styles.telemetryCell}>
-                    <Text style={styles.cellLabel}>TAPE SCORE</Text>
+                    <Text style={styles.cellLabel}>CANDLES</Text>
                     <Text style={styles.cellValue}>
                       {activeRow.tapeScore > 0 ? `${activeRow.tapeScore}/100` : EMPTY}
                     </Text>
                   </View>
                   <View style={styles.telemetryCell}>
-                    <Text style={styles.cellLabel}>CONVICTION</Text>
-                    <Text style={styles.cellValue}>
-                      {activeRow.convictionScore > 0
-                        ? `${activeRow.convictionScore} · ${activeRow.convictionLabel}`
-                        : EMPTY}
-                    </Text>
+                    <Text style={styles.cellLabel}>READ</Text>
+                    <Text style={styles.cellValue}>{activeVerdict?.plain ?? '…'}</Text>
                   </View>
                   <View style={styles.telemetryCell}>
-                    <Text style={styles.cellLabel}>24H VOLUME</Text>
+                    <Text style={styles.cellLabel}>VOLUME</Text>
                     <Text style={styles.cellValue}>{compactUsd(activeRow.volume24h)}</Text>
                   </View>
                   <View style={styles.telemetryCell}>
-                    <Text style={styles.cellLabel}>{activeRow.universe === 'rwa' ? 'POOL RESERVE' : 'MARKET CAP'}</Text>
+                    <Text style={styles.cellLabel}>{activeRow.universe === 'rwa' ? 'POOL' : 'SIZE'}</Text>
                     <Text style={styles.cellValue}>
                       {activeRow.universe === 'rwa'
                         ? reserveUsd(activeRow.liquidityUsd)
@@ -478,13 +486,13 @@ export function TrackFeatureFeed() {
 
               {/* Evidence Wire */}
               <View style={styles.immersiveSection}>
-                <Text style={styles.telemetryKicker}>EVIDENCE CHECK</Text>
-                {activeVerdict.supports.map((line, i) => (
+                <Text style={styles.telemetryKicker}>WHY</Text>
+                {(activeVerdict?.supports ?? []).map((line, i) => (
                   <Text key={`sup-${i}`} style={styles.supportLine}>
                     + {line}
                   </Text>
                 ))}
-                {activeVerdict.contradicts.map((line, i) => (
+                {(activeVerdict?.contradicts ?? []).map((line, i) => (
                   <Text key={`con-${i}`} style={styles.contradictLine}>
                     ! {line}
                   </Text>
@@ -495,7 +503,7 @@ export function TrackFeatureFeed() {
               {activeRow.coinId ? (
                 <View style={styles.immersiveSection}>
                   <View style={styles.telemetryHead}>
-                    <Text style={styles.telemetryKicker}>CATALYSTS &amp; NEWS WIRE</Text>
+                    <Text style={styles.telemetryKicker}>WIRE</Text>
                     {newsData?.mood && newsData.mood.total > 0 ? (
                       <Text style={styles.telemetryDriver}>{moodLabel(newsData.mood.verdict)}</Text>
                     ) : null}
@@ -507,15 +515,14 @@ export function TrackFeatureFeed() {
                   ) : (
                     (newsData?.headlines ?? []).map((item) => (
                       <Pressable
+                        accessibilityLabel={`Open wire: ${item.title}`}
                         key={item.url}
-                        onPress={() => {
-                          if (item.url.startsWith('https://')) void Linking.openURL(item.url)
-                        }}
+                        onPress={() => setStory(item)}
                         style={styles.newsItem}
                       >
                         <Text style={styles.newsMeta}>
                           {item.source}
-                          {item.postedAt ? ` · ${item.postedAt}` : ''}
+                          {postedLabel(item.postedAt) ? ` · ${postedLabel(item.postedAt)}` : ''}
                         </Text>
                         <Text style={styles.newsTitle}>{item.title}</Text>
                       </Pressable>
@@ -540,7 +547,7 @@ export function TrackFeatureFeed() {
                 style={({ pressed }) => [styles.sealCta, pressed ? styles.pressed : null]}
               >
                 <MaterialIcons color="#7D0016" name="verified" size={19} />
-                <Text style={styles.sealCtaText}>Seal Thesis on ${activeRow.ticker}</Text>
+                <Text style={styles.sealCtaText}>Seal ${activeRow.ticker}</Text>
               </Pressable>
             </View>
           </View>
@@ -629,7 +636,18 @@ export function TrackFeatureFeed() {
         </Pressable>
       </Modal>
 
-      <WalletConnectModal onClose={() => setShowWalletModal(false)} visible={showWalletModal} />
+      <NewsPreview
+        author={story?.author}
+        image={story?.image}
+        mood={newsData?.mood ? moodLabel(newsData.mood.verdict) : undefined}
+        onClose={() => setStory(null)}
+        postedAt={story?.postedAt}
+        source={story?.source ?? ''}
+        ticker={activeRow?.ticker}
+        title={story?.title ?? ''}
+        url={story?.url ?? ''}
+        visible={story != null}
+      />
     </View>
   )
 }
@@ -954,16 +972,9 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     zIndex: 10,
   },
+  tfBar: { paddingHorizontal: 18, paddingTop: 4 },
   topBarLeft: { alignItems: 'baseline', flexDirection: 'row', gap: 10 },
   topBarRight: { alignItems: 'center', flexDirection: 'row', gap: 8 },
   verdictProse: { color: 'rgba(255,255,255,0.95)', fontFamily: fonts.displaySemi, fontSize: 15.5, lineHeight: 21 },
-  walletLink: { paddingHorizontal: 8, paddingVertical: 8 },
-  walletLinkText: {
-    color: 'rgba(255, 212, 220, 0.85)',
-    fontFamily: fonts.monoBold,
-    fontSize: 11,
-    letterSpacing: 0.8,
-    textTransform: 'uppercase',
-  },
   waveBleed: { height: 78, marginHorizontal: -22 },
 })

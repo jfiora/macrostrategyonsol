@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import type { ScreenerRow } from './api-types.ts'
 import { EMPTY } from './format.ts'
-import { briefRows, buildVerdict, stanceCounts, stanceOf } from './verdict.ts'
+import { briefRows, buildVerdict, stanceCounts, stanceOf, withTapeRead } from './verdict.ts'
 
 const banned = /\b(buy|sell|bet|mirror|long|short|win|loss)\b/i
 
@@ -55,11 +55,14 @@ test('stance follows side, and the headline names the liquidity or NYSE state', 
   const bullish = buildVerdict(
     row({ side: 'long', verdict: 'Long', tapeScore: 72, gapPct: -1.5, liquidityUsd: 50_000, price: 182.4 }),
   )
-  assert.equal(bullish.headline, 'BULLISH · Off-hours NYSE')
-  assert.equal(bullish.watchNow, 'Tokenized price is off the NYSE close — monitor the gap into the next session')
-  assert.ok(bullish.supports.some((line) => line.includes('Tape score 72/100')))
-  assert.ok(bullish.supports.some((line) => line.includes('Gap vs NYSE close -1.50%')))
-  assert.ok(bullish.supports.some((line) => line.includes('Pool reserve')))
+  assert.equal(bullish.headline, 'Up · 1d · Off-hours NYSE')
+  assert.equal(bullish.plain, 'Up')
+  assert.equal(bullish.tf, '1d')
+  assert.match(bullish.watchNow, /1\.50% below Friday's close, at \$182\.40/)
+  assert.match(bullish.watchNow, /The 1d read leans up/)
+  assert.ok(bullish.supports.some((line) => line.includes('The last closed 1d candles lean up')))
+  assert.ok(bullish.supports.some((line) => line.includes('-1.50% versus Friday')))
+  assert.ok(bullish.supports.some((line) => line.includes('The pool holds')))
 })
 
 test('a thin RWA pool with a missing tape never renders 0', () => {
@@ -76,14 +79,15 @@ test('a thin RWA pool with a missing tape never renders 0', () => {
     }),
   )
   const blob = JSON.stringify(verdict)
-  assert.equal(verdict.headline, 'BEARISH · Thin pool · No tape')
-  assert.equal(verdict.watchNow, 'Thin weekend pool — wait for Monday NYSE open')
+  assert.equal(verdict.headline, 'Down · 1d · Thin pool · No tape')
+  assert.match(verdict.watchNow, /pool is under \$10,000/)
+  assert.match(verdict.watchNow, /no closed 1d candle read/)
   assert.match(blob, new RegExp(EMPTY))
   assert.equal(blob.includes('0/100'), false)
   assert.equal(blob.includes('$0'), false)
   assert.equal(blob.includes('Tape score 0'), false)
-  assert.ok(verdict.contradicts.some((line) => line.startsWith(`Gap vs NYSE close ${EMPTY}`)))
-  assert.ok(verdict.contradicts.some((line) => line.startsWith(`Pool reserve ${EMPTY}`)))
+  assert.ok(verdict.contradicts.some((line) => line.startsWith(`Move versus Friday's close ${EMPTY}`)))
+  assert.ok(verdict.contradicts.some((line) => line.startsWith(`Pool ${EMPTY}`)))
 })
 
 test('crypto cites the 24h change and volume, and does not call volume a pool reserve', () => {
@@ -103,11 +107,12 @@ test('crypto cites the 24h change and volume, and does not call volume a pool re
       volume24h: 4_000_000,
     }),
   )
-  assert.equal(verdict.headline, 'BULLISH · On-chain')
-  assert.equal(verdict.watchNow, 'Liquidity confirms the move — monitor the breakout zone')
+  assert.equal(verdict.headline, 'Up · 1d · On-chain')
+  assert.match(verdict.watchNow, /24h change \+3\.25%/)
+  assert.match(verdict.watchNow, /The 1d read leans up/)
   assert.ok(verdict.supports.some((line) => line.includes('24h change +3.25%')))
   assert.ok(verdict.supports.some((line) => line.includes('24h volume')))
-  assert.equal(JSON.stringify(verdict).includes('Pool reserve'), false)
+  assert.equal(JSON.stringify(verdict).includes('Pool'), false)
   assert.equal(JSON.stringify(verdict).includes('issuer'), false)
 })
 
@@ -127,22 +132,25 @@ test('a spot proxy and a missing 24h change stay empty, and the watch line names
       liquidityUsd: null,
     }),
   )
-  assert.equal(verdict.headline, 'WAIT · Spot proxy')
-  assert.equal(verdict.watchNow, 'No Solana pool — monitor the CoinGecko spot print as a proxy')
+  assert.equal(verdict.headline, 'Flat · 1d · Spot proxy')
+  assert.match(verdict.watchNow, /not a Solana pool/)
   assert.ok(verdict.contradicts.some((line) => line.includes(`24h change ${EMPTY}`)))
   assert.ok(verdict.contradicts.some((line) => line.includes(`24h volume ${EMPTY}`)))
-  assert.ok(verdict.contradicts.some((line) => line.includes('proxy')))
+  assert.ok(verdict.contradicts.some((line) => line.includes('not a Solana pool')))
 })
 
-test('a gap that opposes the stance is a contradict, and a $10,000 reserve is not thin', () => {
-  const opposes = buildVerdict(row({ side: 'long', verdict: 'Long', tapeScore: 70, gapPct: 1.2, liquidityUsd: 10_000 }))
-  assert.ok(opposes.contradicts.some((line) => line.includes('Gap vs NYSE close +1.20%')))
-  assert.equal(opposes.context.includes('Thin pool'), false)
-  assert.ok(opposes.supports.some((line) => line.includes('Pool reserve')))
+test('an extended gap in the direction of the read is the risk, and a $10,000 reserve is not thin', () => {
+  const extended = buildVerdict(
+    row({ side: 'long', verdict: 'Long', tapeScore: 70, gapPct: 1.2, liquidityUsd: 10_000 }),
+  )
+  assert.ok(extended.supports.some((line) => line.includes('+1.20% versus Friday')))
+  assert.ok(extended.contradicts.some((line) => line.includes('snap-back')))
+  assert.equal(extended.context.includes('Thin pool'), false)
+  assert.ok(extended.supports.some((line) => line.includes('The pool holds')))
 
   const thin = buildVerdict(row({ side: 'long', verdict: 'Long', tapeScore: 70, gapPct: -2, liquidityUsd: 9_999 }))
-  assert.equal(thin.headline, 'BULLISH · Thin pool · Off-hours NYSE')
-  assert.equal(thin.watchNow, 'Thin weekend pool — wait for Monday NYSE open')
+  assert.equal(thin.headline, 'Up · 1d · Thin pool · Off-hours NYSE')
+  assert.match(thin.watchNow, /pool is under \$10,000/)
 })
 
 test('the same row always returns the same verdict, with no trading copy', () => {
@@ -165,6 +173,61 @@ test('brief cards come from the summary slots, deduped and filtered', () => {
     ['jup'],
   )
   assert.deepEqual(briefRows({ topSetup: null, largestRwaDislocation: null, topSolanaMover: null }, 'all'), [])
+})
+
+test('the sentence names the selected tape, and a parent trend sits with or against it', () => {
+  const leaned = row({
+    side: null,
+    lean: 'long',
+    tapeScore: 48,
+    universe: 'solana',
+    assetType: 'Solana',
+    kind: 'Crypto',
+    change24h: 1.2,
+    volume24h: 1_000_000,
+    price: 10,
+  })
+  const hour = buildVerdict(leaned, { tf: '1h' })
+  const day = buildVerdict(leaned, { tf: '1d' })
+  assert.equal(hour.stance, 'BULLISH')
+  assert.equal(hour.plain, 'Up')
+  assert.match(hour.watchNow, /The 1h candles lean up, without a full setup/)
+  assert.match(day.watchNow, /The 1d candles lean up, without a full setup/)
+  assert.equal(hour.watchNow === day.watchNow, false)
+
+  const against = buildVerdict(
+    row({ side: 'long', verdict: 'Long', tapeScore: 70, gapPct: -1, liquidityUsd: 50_000, price: 10 }),
+    { tf: '1h', htf: { tf: '4h', trend: 'bear' } },
+  )
+  assert.ok(against.contradicts.some((line) => line.includes('The 4h trend is down, against this 1h read')))
+  assert.match(against.watchNow, /against this 1h read/)
+
+  const aligned = buildVerdict(
+    row({ side: 'short', verdict: 'Short', tapeScore: 70, gapPct: -1, liquidityUsd: 50_000, price: 10 }),
+    { tf: '4h', htf: { tf: '1d', trend: 'bear' } },
+  )
+  assert.ok(aligned.supports.some((line) => line.includes('The 1d trend is down, with this 4h read')))
+  assert.equal(JSON.stringify(aligned).match(banned), null)
+})
+
+test('withTapeRead applies only the tape of the selected timeframe', () => {
+  const base = row({ side: 'long', lean: 'long', tapeScore: 80 })
+  const reading = {
+    side: 'short' as const,
+    lean: 'short' as const,
+    score: 61,
+    factors: base.factors,
+    line: '',
+    risk: '',
+    entry: null,
+    level: null,
+    candleTime: null,
+  }
+  const matched = withTapeRead(base, { tf: '15m', source: 'coingecko-onchain', reading }, '15m')
+  assert.equal(matched.side, 'short')
+  assert.equal(matched.tapeScore, 61)
+  const other = withTapeRead(base, { tf: '1d', source: 'coingecko-onchain', reading }, '15m')
+  assert.equal(other, base)
 })
 
 test('stance counts use the readable labels', () => {

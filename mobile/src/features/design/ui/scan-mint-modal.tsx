@@ -415,7 +415,7 @@ export function ScanMintModal({
                       onPress={handleOpenCheckedToken}
                       style={({ pressed }) => [styles.ctaBtn, pressed ? styles.pressed : null]}
                     >
-                      <Text style={styles.ctaText}>Open Evidence &amp; Seal</Text>
+                      <Text style={styles.ctaText}>Seal call</Text>
                     </Pressable>
                   </View>
                 </DaylightCard>
@@ -524,7 +524,7 @@ export function ScanMintModal({
                     }}
                     style={({ pressed }) => [styles.ctaBtn, pressed ? styles.pressed : null]}
                   >
-                    <Text style={styles.ctaText}>Open Evidence &amp; Seal</Text>
+                    <Text style={styles.ctaText}>Seal call</Text>
                   </Pressable>
                 </View>
               </DaylightCard>

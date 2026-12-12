@@ -108,12 +108,12 @@ export function resolutionRuleText(args: {
   const p = shownPrice(args.price)
   if (args.side === 'range') {
     const band = formatBandPct(args.bandPct ?? DEFAULT_BAND_PCT)
-    return `${args.horizon} Range: Confirmed if expiry stays within ${band} of ${p}`
+    return `${args.horizon} Flat: Confirmed if the price stays within ${band} of ${p}`
   }
   if (args.side === 'long') {
-    return `${args.horizon} Bullish: Confirmed if expiry print is above ${p}`
+    return `${args.horizon} Up: Confirmed if the price is above ${p}`
   }
-  return `${args.horizon} Bearish: Confirmed if expiry print is below ${p}`
+  return `${args.horizon} Down: Confirmed if the price is below ${p}`
 }
 
 export function draftCall(input: {
@@ -255,10 +255,10 @@ export function shownPrice(price: number | null | undefined): string {
 }
 
 export function sideLabel(side: string | null | undefined): string {
-  if (side === 'long') return 'Bullish'
-  if (side === 'short') return 'Bearish'
-  if (side === 'range') return 'Range'
-  if (side === 'wait') return 'Wait'
+  if (side === 'long') return 'Up'
+  if (side === 'short') return 'Down'
+  if (side === 'range') return 'Flat'
+  if (side === 'wait') return 'Flat'
   return EMPTY
 }
 

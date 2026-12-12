@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { createMMKV } from 'react-native-mmkv'
 
 import { createApiCache, createInFlight } from '@/lib/api-cache'
@@ -13,6 +13,7 @@ import type {
   Universe,
 } from '@/lib/api-types'
 import { API_BASE_URL, apiUrl } from '@/lib/config'
+import type { MarketTf } from '@/lib/timeframe'
 
 // Lightweight cache for long-tail scanned tokens and catalog search selections so `/screener/[id]`
 // can open Evidence & Seal for any Solana mint or CoinGecko token, not just the 32 screener rows.
@@ -92,8 +93,20 @@ function useCachedGet<T>(path: string | null, staleTime: number) {
   })
 }
 
-export function useScreener(universe: Universe = 'all') {
-  return useCachedGet<ScreenerResponse>(`/screener?universe=${universe}`, 60_000)
+export function useScreener(universe: Universe = 'all', tf: MarketTf = '1d') {
+  const path = `/screener?universe=${universe}&tf=${tf}`
+  return useQuery({
+    queryKey: ['api', path],
+    queryFn: async () => {
+      const body = await fetchJson<ScreenerResponse>(path)
+      apiCache.write(path, body)
+      return body
+    },
+    staleTime: 60_000,
+    placeholderData: keepPreviousData,
+    initialData: () => apiCache.read<ScreenerResponse>(path)?.data,
+    initialDataUpdatedAt: () => apiCache.read<ScreenerResponse>(path)?.savedAt,
+  })
 }
 
 export function useTape(path: string | null) {

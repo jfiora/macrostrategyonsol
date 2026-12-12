@@ -3,13 +3,21 @@ import { useRouter } from 'expo-router'
 import { useMemo, useState, type ReactNode } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import Animated, { FadeIn, FadeInDown, useReducedMotion } from 'react-native-reanimated'
 
 import { CallFeatureTake } from '@/features/call/call-feature-take'
 import { CyberDotsBackdrop, DaylightCard } from '@/features/design/ui/macro-brand-lockup'
 import { SmcChartSvg } from '@/features/design/ui/sparkline-svg'
 import { FollowFeature } from '@/features/follow/follow-feature'
-import type { CatalogSearchCoin, ScreenerRow, SessionAsset, TapeTimeframe } from '@/lib/api-types'
+import type { CatalogSearchCoin, ScreenerRow, SessionAsset, TapeBody } from '@/lib/api-types'
+import {
+  inferBarSeconds,
+  SHADOW_HORIZONS,
+  shadowEstimate,
+  shadowHorizons,
+  shadowHorizonsFromBand,
+  shadowPctText,
+  type ShadowHorizon,
+} from '@/lib/shadow'
 import { EMPTY, compactUsd, plain, reserveUsd, shortAddress, signed, usd } from '@/lib/format'
 import {
   convictionText,
@@ -18,15 +26,16 @@ import {
   liquidityChangeText,
   liquidityText,
   moveOf,
-  priceLabel,
   sourceLabel,
   tapePath,
   topDriver,
   tradesText,
 } from '@/lib/screener'
 import { HIGH_RISK_WARNING, isSolanaAddress, tokenCheckToScreenerRow } from '@/lib/token-check'
-import { buildVerdict } from '@/lib/verdict'
-import { colors, fonts, radii } from '@/theme/theme'
+import { isMarketTf } from '@/lib/timeframe'
+import { useMarketTf } from '@/lib/timeframe-store'
+import { buildVerdict, withTapeRead, type Stance, type Verdict } from '@/lib/verdict'
+import { colors, fonts, radii, stanceTone } from '@/theme/theme'
 import {
   errorText,
   readCheckedToken,
@@ -38,11 +47,38 @@ import {
 } from './data-access/api-client'
 import { ScreenerUiAttribution } from './ui/screener-ui-attribution'
 import { ScreenerUiBadge, ScreenerUiContext } from './ui/screener-ui-badge'
-import { ScreenerUiModeSwitch } from './ui/screener-ui-mode-switch'
+import { ScreenerUiChartModal } from './ui/screener-ui-chart-modal'
 import { ScreenerUiModelModal } from './ui/screener-ui-model-modal'
 import { ScreenerUiError, ScreenerUiLoading } from './ui/screener-ui-state'
+import { TimeframeSelector } from './ui/timeframe-selector'
 
-const DETAIL_TFS: TapeTimeframe[] = ['15m', '1h', '4h', '1d']
+function closedCandles(body: TapeBody | undefined) {
+  return (body?.candles ?? []).filter(
+    (candle) => Number.isFinite(candle.c) && candle.c > 0 && Number.isFinite(candle.t),
+  )
+}
+
+function horizonsForTape(body: TapeBody | undefined, candles: { t: number; c: number }[]): ShadowHorizon[] | null {
+  if (!body || candles.length < 20) return null
+  const barSeconds =
+    body.barSeconds && body.barSeconds > 0
+      ? body.barSeconds
+      : inferBarSeconds(
+          candles.map((candle) => candle.t),
+          body.step > 0 ? body.step : 86_400,
+        )
+  const anchor = body.paint?.shadow?.points.find((point) => point.bars === 1 && point.price > 0 && point.up > 0)
+  if (anchor) return shadowHorizonsFromBand(anchor.price, anchor.up, barSeconds)
+  return shadowHorizons(
+    candles.map((candle) => candle.c),
+    barSeconds,
+  )
+}
+
+function easyFail(stance: Stance, level: string): string {
+  if (stance === 'WAIT' || level === EMPTY) return ''
+  return stance === 'BULLISH' ? `This call fails under ${level}.` : `This call fails above ${level}.`
+}
 
 function scoreText(score: number | null | undefined, available: boolean): string {
   if (!available || score == null || !Number.isFinite(score) || score <= 0) return EMPTY
@@ -91,7 +127,9 @@ function searchCoinToRow(coin: CatalogSearchCoin): ScreenerRow {
 }
 
 export function ScreenerFeatureDetail({ id }: { id: string }) {
-  const screener = useScreener('all')
+  const [tf] = useMarketTf()
+  const screener = useScreener('all', tf)
+  const scored = Boolean(screener.data) && !screener.isPlaceholderData
   const screenerRow = screener.data?.rows.find((item) => item.id === id) ?? null
   const savedCheck = useMemo(() => (screenerRow ? null : readCheckedToken(id)), [id, screenerRow])
   const savedSearch = useMemo(
@@ -124,7 +162,15 @@ export function ScreenerFeatureDetail({ id }: { id: string }) {
   const fetchedAt = checkData?.fetchedAt ?? screener.data?.fetchedAt ?? ''
   const updatedAt = screener.dataUpdatedAt || liveTokenCheck.dataUpdatedAt || 0
 
-  return <Detail fetchedAt={fetchedAt} highRiskWarning={highRiskWarning} row={resolvedRow} updatedAt={updatedAt} />
+  return (
+    <Detail
+      fetchedAt={fetchedAt}
+      highRiskWarning={highRiskWarning}
+      row={resolvedRow}
+      scored={scored}
+      updatedAt={updatedAt}
+    />
+  )
 }
 
 function Detail({
@@ -132,38 +178,110 @@ function Detail({
   fetchedAt,
   updatedAt,
   highRiskWarning,
+  scored,
 }: {
   row: ScreenerRow
   fetchedAt: string
   updatedAt: number
   highRiskWarning: string | null
+  scored: boolean
 }) {
   const insets = useSafeAreaInsets()
   const router = useRouter()
-  const reduced = useReducedMotion()
   const [pro, setPro] = useState(false)
-  const [tf, setTf] = useState<TapeTimeframe>('1d')
+  const [showWhy, setShowWhy] = useState(false)
+  const [showChart, setShowChart] = useState(false)
+  const [tf, setTf] = useMarketTf()
   const [showDetailTiles, setShowDetailTiles] = useState(false)
   const [showModelModal, setShowModelModal] = useState(false)
 
   const tape = useTape(tapePath(row, tf))
+  const dayTape = useTape(tf === '1d' ? null : tapePath(row, '1d'))
   const isRwa = row.universe === 'rwa'
   const desk = useSessionAsset(isRwa ? row.id : null)
   const asset: SessionAsset | null = isRwa ? desk.asset : null
-  const verdict = buildVerdict(row)
+  const tapeMatches = tape.data?.tf === tf
+  const canRead = tapeMatches || scored
+  const verdict = canRead
+    ? buildVerdict(tapeMatches ? withTapeRead(row, tape.data, tf) : row, {
+        tf,
+        htf: tapeMatches ? (tape.data?.engineV2?.htfBias ?? null) : null,
+      })
+    : null
   const move = moveOf(row)
   const reading = tape.data?.reading
 
-  const validCandles = useMemo(
-    () => (tape.data?.candles ?? []).filter((c) => Number.isFinite(c.c) && c.c > 0),
-    [tape.data?.candles],
+  const selectedCandles = useMemo(() => closedCandles(tape.data), [tape.data])
+  const dayCandles = useMemo(
+    () => (tf === '1d' ? selectedCandles : closedCandles(dayTape.data)),
+    [dayTape.data, selectedCandles, tf],
   )
-  const candleCloses = useMemo(() => validCandles.map((c) => c.c), [validCandles])
-  const candleTimes = useMemo(() => validCandles.map((c) => c.t), [validCandles])
+  const shadowCandles = selectedCandles.length >= 20 ? selectedCandles : dayCandles
+  const shadowBody =
+    selectedCandles.length >= 20
+      ? tape.data
+      : dayCandles.length >= 20
+        ? tf === '1d'
+          ? tape.data
+          : dayTape.data
+        : undefined
+  const horizons = useMemo(() => horizonsForTape(shadowBody, shadowCandles), [shadowBody, shadowCandles])
+  const activeShadow = horizons?.find((item) => item.tf === tf) ?? null
+  const chartCandles =
+    selectedCandles.length >= 2 ? selectedCandles : !tape.isPending && dayCandles.length >= 2 ? dayCandles : []
+  const chartFallback = chartCandles === dayCandles && selectedCandles.length < 2 && dayCandles.length >= 2
+  const chartCloses = chartCandles.map((candle) => candle.c)
+  const chartTimes = chartCandles.map((candle) => candle.t)
+  const chartReading = chartFallback ? dayTape.data?.reading : reading
+  const chartPaint = chartFallback ? dayTape.data?.paint : (tape.data?.paint ?? reading?.paint)
+  const candleCloses = selectedCandles.map((candle) => candle.c)
   const livePrice = row.price ?? (candleCloses.length > 0 ? candleCloses[candleCloses.length - 1] : null)
-  const effectiveAtr = reading?.atr ?? row.atr ?? null
+  const estimate = useMemo(() => {
+    const listedBar = shadowBody?.barSeconds
+    const barSeconds =
+      listedBar != null && listedBar > 0
+        ? listedBar
+        : inferBarSeconds(
+            shadowCandles.map((candle) => candle.t),
+            shadowBody != null && shadowBody.step > 0 ? shadowBody.step : 86_400,
+          )
+    const horizonSeconds = SHADOW_HORIZONS.find((item) => item.tf === tf)?.seconds ?? barSeconds
+    return shadowEstimate({
+      barSeconds,
+      candles: chartCandles,
+      entry: chartReading?.entry ?? row.entry ?? activeShadow?.price ?? null,
+      horizon: activeShadow,
+      horizonSeconds,
+      level: chartReading?.level ?? row.level ?? null,
+      sameBar: !chartFallback && selectedCandles.length >= 15,
+      stance: verdict?.stance ?? 'WAIT',
+      tapeAtr: (chartFallback ? dayTape.data?.reading?.atr : reading?.atr) ?? row.atr ?? null,
+      tapeRr: chartReading?.rr ?? null,
+      tapeTarget: chartReading?.target ?? null,
+    })
+  }, [
+    activeShadow,
+    chartCandles,
+    chartFallback,
+    chartReading?.entry,
+    chartReading?.level,
+    chartReading?.rr,
+    chartReading?.target,
+    dayTape.data?.reading?.atr,
+    reading?.atr,
+    row.atr,
+    row.entry,
+    row.level,
+    selectedCandles.length,
+    shadowBody,
+    shadowCandles,
+    tf,
+    verdict?.stance,
+  ])
+  const effectiveAtr = reading?.atr ?? row.atr ?? estimate.atrBar
   const tapeSource = tape.data?.source ?? row.source
   const readingAvailable = hasReading(row) || Boolean(tape.data && (reading?.score ?? 0) > 0)
+  const invalidation = usd(reading ? reading.level : row.level)
 
   return (
     <View style={styles.screen}>
@@ -178,7 +296,7 @@ function Detail({
           <View style={styles.headerMeta}>
             <View style={styles.tickerLine}>
               <Text style={styles.ticker}>${row.ticker}</Text>
-              <ScreenerUiBadge stance={verdict.stance} />
+              {verdict ? <ScreenerUiBadge stance={verdict.stance} /> : <Text style={styles.priceSub}>…</Text>}
             </View>
             <Text style={styles.priceSub}>
               {usd(livePrice)} ·{' '}
@@ -193,8 +311,8 @@ function Detail({
                 }}
               >
                 {move.value}
-              </Text>{' '}
-              · {priceLabel(row)}
+              </Text>
+              {isRwa ? ' · not the NYSE quote' : ''}
             </Text>
           </View>
         </View>
@@ -208,58 +326,61 @@ function Detail({
         contentContainerStyle={[styles.scrollBody, { paddingBottom: insets.bottom + 36 }]}
         showsVerticalScrollIndicator={false}
       >
-        {/* Layer 1: 4-Tile Visual Safety & Telemetry Check */}
-        <View style={styles.tileGrid}>
-          <Pressable onPress={() => setShowDetailTiles((v) => !v)} style={styles.tile}>
-            <MaterialIcons
-              color={readingAvailable ? colors.success : colors.warning}
-              name={readingAvailable ? 'verified-user' : 'warning'}
-              size={18}
-            />
-            <Text style={styles.tileVal}>
-              {tapeSource === 'coingecko-onchain'
-                ? 'Pool ✓'
-                : tapeSource === 'coingecko-rwa-proxy'
-                  ? 'RWA Proxy'
-                  : tapeSource === 'coingecko-spot'
-                    ? 'Spot'
-                    : 'No Tape'}
-            </Text>
-          </Pressable>
+        {pro ? (
+          <>
+            <View style={styles.tileGrid}>
+              <Pressable onPress={() => setShowDetailTiles((v) => !v)} style={styles.tile}>
+                <MaterialIcons
+                  color={readingAvailable ? colors.success : colors.warning}
+                  name={readingAvailable ? 'verified-user' : 'warning'}
+                  size={18}
+                />
+                <Text style={styles.tileVal}>
+                  {tapeSource === 'coingecko-onchain'
+                    ? 'Solana pool'
+                    : tapeSource === 'coingecko-rwa-proxy'
+                      ? 'Price chart'
+                      : tapeSource === 'coingecko-spot'
+                        ? 'Global price'
+                        : 'No candles'}
+                </Text>
+              </Pressable>
 
-          <Pressable onPress={() => setShowDetailTiles((v) => !v)} style={styles.tile}>
-            <MaterialIcons color={colors.tertiary} name="water-drop" size={18} />
-            <Text numberOfLines={1} style={styles.tileVal}>
-              {isRwa ? liquidityText(row) : row.liquidityUsd ? liquidityText(row) : compactUsd(row.volume24h)}
-            </Text>
-          </Pressable>
+              <Pressable onPress={() => setShowDetailTiles((v) => !v)} style={styles.tile}>
+                <MaterialIcons color={colors.tertiary} name="water-drop" size={18} />
+                <Text numberOfLines={1} style={styles.tileVal}>
+                  {isRwa ? liquidityText(row) : row.liquidityUsd ? liquidityText(row) : compactUsd(row.volume24h)}
+                </Text>
+              </Pressable>
 
-          <Pressable onPress={() => setShowDetailTiles((v) => !v)} style={styles.tile}>
-            <MaterialIcons color={colors.primary} name="pie-chart" size={18} />
-            <Text style={styles.tileVal}>{scoreText(reading?.score ?? row.tapeScore, readingAvailable)}</Text>
-          </Pressable>
+              <Pressable onPress={() => setShowDetailTiles((v) => !v)} style={styles.tile}>
+                <MaterialIcons color={colors.primary} name="pie-chart" size={18} />
+                <Text style={styles.tileVal}>{scoreText(reading?.score ?? row.tapeScore, readingAvailable)}</Text>
+              </Pressable>
 
-          <Pressable onPress={() => setShowDetailTiles((v) => !v)} style={styles.tile}>
-            <MaterialIcons color={colors.onSurface} name="trending-up" size={18} />
-            <Text numberOfLines={1} style={styles.tileVal}>
-              {row.convictionLabel || row.verdict}
-            </Text>
-          </Pressable>
-        </View>
-
-        {showDetailTiles ? (
-          <DaylightCard style={styles.detailDrawer}>
-            <View style={styles.drawerRow}>
-              <Text style={styles.drawerText}>Source: {sourceLabel(tapeSource)}</Text>
-              <Text style={styles.drawerText}>Pool: {shortAddress(row.poolAddress ?? asset?.pool?.address)}</Text>
+              <Pressable onPress={() => setShowDetailTiles((v) => !v)} style={styles.tile}>
+                <MaterialIcons color={colors.onSurface} name="trending-up" size={18} />
+                <Text numberOfLines={1} style={styles.tileVal}>
+                  {verdict?.plain ?? '…'}
+                </Text>
+              </Pressable>
             </View>
-            {isRwa && asset ? (
-              <View style={styles.drawerRow}>
-                <Text style={styles.drawerText}>NYSE Close: {usd(asset.sessionClose)}</Text>
-                <Text style={styles.drawerText}>Trades: {tradesText(asset.trades)}</Text>
-              </View>
+
+            {showDetailTiles ? (
+              <DaylightCard style={styles.detailDrawer}>
+                <View style={styles.drawerRow}>
+                  <Text style={styles.drawerText}>Source: {sourceLabel(tapeSource)}</Text>
+                  <Text style={styles.drawerText}>Pool: {shortAddress(row.poolAddress ?? asset?.pool?.address)}</Text>
+                </View>
+                {isRwa && asset ? (
+                  <View style={styles.drawerRow}>
+                    <Text style={styles.drawerText}>NYSE Close: {usd(asset.sessionClose)}</Text>
+                    <Text style={styles.drawerText}>Trades: {tradesText(asset.trades)}</Text>
+                  </View>
+                ) : null}
+              </DaylightCard>
             ) : null}
-          </DaylightCard>
+          </>
         ) : null}
 
         {row.risk ? (
@@ -271,85 +392,83 @@ function Detail({
 
         {/* Layer 2: Engine Verdict + Multi-Timeframe SMC Chart */}
         <DaylightCard style={styles.engineCard}>
-          <View style={styles.engineHeader}>
-            <View style={styles.engineTitleCol}>
-              <View style={styles.engineTitleRow}>
-                <Text style={styles.engineTitle}>Engine · {tape.data?.tf ?? tf}</Text>
-                <ScreenerUiContext label={verdict.context} />
-                <Pressable
-                  accessibilityLabel="Read more about the SMC and Wyckoff accuracy model"
-                  onPress={() => setShowModelModal(true)}
-                  style={styles.readMorePill}
-                >
-                  <MaterialIcons color={colors.primary} name="info-outline" size={13} />
-                  <Text style={styles.readMoreText}>Read more</Text>
-                </Pressable>
-              </View>
-              <Text style={styles.engineSummary}>{reading?.line || verdict.headline}</Text>
+          <TimeframeSelector fill onChange={setTf} value={tf} />
+          {!verdict ? <Text style={styles.noChartText}>Reading the {tf} tape…</Text> : null}
+          {pro && verdict ? (
+            <View style={styles.engineTitleRow}>
+              <Text style={styles.engineTitle}>The model</Text>
+              <ScreenerUiContext label={verdict.context} />
+              <Pressable
+                accessibilityLabel="Read more about the SMC and Wyckoff accuracy model"
+                onPress={() => setShowModelModal(true)}
+                style={styles.infoBtn}
+              >
+                <MaterialIcons color={colors.primary} name="info-outline" size={16} />
+              </Pressable>
             </View>
-          </View>
+          ) : null}
 
-          {/* Timeframe Chips: 15m | 1h | 4h | 1d */}
-          <View style={styles.tfRow}>
-            {DETAIL_TFS.map((item) => {
-              const active = tf === item
-              return (
-                <Pressable
-                  key={item}
-                  onPress={() => setTf(item)}
-                  style={[styles.tfChip, active ? styles.tfChipOn : styles.tfChipOff]}
-                >
-                  <Text style={[styles.tfText, active ? styles.tfTextOn : styles.tfTextOff]}>{item}</Text>
-                </Pressable>
-              )
-            })}
-          </View>
+          {pro || !verdict ? null : (
+            <EasyRead
+              fail={easyFail(verdict.stance, invalidation)}
+              onToggleModel={() => {
+                setPro(true)
+                setShowWhy(false)
+              }}
+              onToggleWhy={() => setShowWhy((open) => !open)}
+              verdict={verdict}
+              whyOpen={showWhy}
+            />
+          )}
 
-          <ScreenerUiModeSwitch onChange={setPro} pro={pro} />
-
-          {/* SMC Chart from real closed candles + real paint.boxes / paint.band */}
-          <View style={styles.chartBox}>
-            {candleCloses.length >= 2 ? (
-              <SmcChartSvg
-                candleTimes={candleTimes}
-                entry={reading?.entry ?? row.entry}
-                height={146}
-                level={reading?.level ?? row.level}
-                paint={tape.data?.paint ?? reading?.paint}
-                points={candleCloses}
-              />
-            ) : tape.isPending ? (
-              <ScreenerUiLoading label={`Reading ${tf} closed-candle tape…`} />
-            ) : tape.isError ? (
-              <Text style={styles.noChartText}>
-                Could not load {tf} chart ({errorText(tape.error)}).
-              </Text>
-            ) : (
-              <Text style={styles.noChartText}>No {tf} candle series available for this asset.</Text>
-            )}
-
-            <View style={styles.chartFooter}>
-              <Text style={styles.chartMeta}>Tape {scoreText(reading?.score ?? row.tapeScore, readingAvailable)}</Text>
-              <Text style={styles.chartDriver}>
-                {readingAvailable ? topDriver(reading?.factors ?? row.factors) : EMPTY}
-              </Text>
-            </View>
-          </View>
-
-          {/* Supports / Contradicts */}
-          <View style={styles.evidenceSplit}>
-            <Evidence lines={verdict.supports} title="Supports" tone="emerald" />
-            <Evidence lines={verdict.contradicts} title="Contradicts" tone="amber" />
-          </View>
-
-          <View style={styles.watchBox}>
-            <Text style={styles.watchLabel}>WHAT TO WATCH NOW</Text>
-            <Text style={styles.watchBody}>{verdict.watchNow}</Text>
-          </View>
-
-          {/* Pro Mode Technical Breakdown */}
           {pro ? (
-            <Animated.View entering={reduced ? FadeIn.duration(150) : FadeInDown.duration(200)} style={styles.proStack}>
+            <Pressable accessibilityLabel="Open chart" onPress={() => setShowChart(true)} style={styles.chartBox}>
+              {chartCloses.length >= 2 ? (
+                <SmcChartSvg
+                  candleTimes={chartTimes}
+                  entry={(chartReading?.entry ?? row.entry) || null}
+                  level={(chartReading?.level ?? row.level) || null}
+                  paint={chartPaint}
+                  points={chartCloses}
+                  quiet
+                  shadow={
+                    activeShadow && chartCloses.length > 0
+                      ? {
+                          down: activeShadow.down,
+                          horizon: tf,
+                          label: shadowPctText(activeShadow.pct),
+                          price: chartCloses[chartCloses.length - 1],
+                          side: verdict?.stance === 'BULLISH' ? 'long' : verdict?.stance === 'BEARISH' ? 'short' : null,
+                          up: activeShadow.up,
+                        }
+                      : null
+                  }
+                />
+              ) : tape.isPending || (tf !== '1d' && dayTape.isLoading) ? (
+                <ScreenerUiLoading label={`Reading ${tf} tape…`} />
+              ) : (
+                <Text style={styles.noChartText}>
+                  {tape.isError ? errorText(tape.error) : `No ${tf} candle series.`}
+                </Text>
+              )}
+              <View style={styles.openChart}>
+                <Text style={styles.openChartText}>Open chart</Text>
+                <MaterialIcons color={colors.primary} name="open-in-full" size={14} />
+              </View>
+            </Pressable>
+          ) : null}
+
+          {pro && verdict ? (
+            <View style={styles.proStack}>
+              {reading?.line ? <Text style={styles.engineSummary}>{reading.line}</Text> : null}
+              <View style={styles.evidenceSplit}>
+                <Evidence lines={verdict.supports} title="For this read" tone="emerald" />
+                <Evidence lines={verdict.contradicts} title="The risk" tone="amber" />
+              </View>
+              <View style={styles.watchBox}>
+                <Text style={styles.watchLabel}>IN ONE SENTENCE</Text>
+                <Text style={styles.watchBody}>{verdict.watchNow}</Text>
+              </View>
               <Section
                 action={
                   <Pressable onPress={() => setShowModelModal(true)} style={styles.sectionLink}>
@@ -380,12 +499,18 @@ function Detail({
                 )}
               </Section>
 
-              <Section note="Reference prices from the last closed candle. Not orders." title="Levels & Conviction">
+              <Section
+                note="Entry and invalidation come from the setup. Target is the ±1σ edge when the tape has no structural target. Not a forecast."
+                title="Levels & Conviction"
+              >
                 <Line label="Entry" value={usd(reading ? reading.entry : row.entry)} />
                 <Line label="Invalidation" value={usd(reading ? reading.level : row.level)} />
-                {reading?.target != null ? <Line label="Target (TP1)" value={usd(reading.target)} /> : null}
-                {reading?.rr != null ? <Line label="Reward / Risk" value={`${reading.rr.toFixed(2)}R`} /> : null}
-                <Line label="ATR (14)" value={usd(effectiveAtr)} />
+                <Line label={estimate.targetFromShadow ? 'Target · 1σ' : 'Target'} value={usd(estimate.target)} />
+                <Line
+                  label="Reward / Risk"
+                  value={estimate.rr != null && Number.isFinite(estimate.rr) ? `${estimate.rr.toFixed(2)}R` : EMPTY}
+                />
+                <Line label={estimate.atrScaled ? `ATR (14) · ${tf}` : 'ATR (14)'} value={usd(estimate.atr)} />
                 <Line
                   label="Conviction"
                   value={readingAvailable && row.convictionScore > 0 ? convictionText(row) : EMPTY}
@@ -413,7 +538,17 @@ function Detail({
                   ))}
                 </Section>
               ) : null}
-            </Animated.View>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setPro(false)
+                  setShowChart(false)
+                }}
+                style={styles.modelLink}
+              >
+                <Text style={styles.modelLinkText}>Hide the model</Text>
+              </Pressable>
+            </View>
           ) : null}
         </DaylightCard>
 
@@ -423,14 +558,16 @@ function Detail({
         <CallFeatureTake
           assetId={row.id}
           atr={effectiveAtr}
-          engine={row.side === 'long' || row.side === 'short' ? row.side : 'wait'}
+          engine={verdict?.stance === 'BULLISH' ? 'long' : verdict?.stance === 'BEARISH' ? 'short' : 'wait'}
+          marketTf={tf}
+          onMarketTf={setTf}
           highRiskWarning={highRiskWarning}
           note={
             row.universe === 'rwa'
-              ? 'Paper thesis on devnet. The sealed price is the tokenized CoinGecko print, a proxy for the stock, not the official quote. No funds move.'
+              ? 'Paper only. The sealed price is the Solana price, not the NYSE quote. No funds move.'
               : tapeSource === 'coingecko-spot'
-                ? 'Paper thesis on devnet. The sealed price is the CoinGecko spot print, a proxy. No funds move.'
-                : 'Paper thesis on devnet. The sealed price is the live CoinGecko price on this screen. No funds move.'
+                ? 'Paper only. This is CoinGecko’s global price, not a Solana pool. No funds move.'
+                : 'Paper only. The sealed price is the CoinGecko price on this screen. No funds move.'
           }
           price={livePrice}
           rwa={row.universe === 'rwa'}
@@ -441,6 +578,84 @@ function Detail({
       </ScrollView>
 
       <ScreenerUiModelModal onClose={() => setShowModelModal(false)} tape={tape.data} visible={showModelModal} />
+      <ScreenerUiChartModal
+        atr={estimate.atr}
+        atrScaled={estimate.atrScaled}
+        candleTimes={chartTimes}
+        entry={chartReading?.entry ?? row.entry ?? null}
+        error={tape.isError ? errorText(tape.error) : null}
+        fallback={chartFallback}
+        horizons={horizons}
+        level={chartReading?.level ?? row.level ?? null}
+        loading={chartCloses.length < 2 && (tape.isPending || (tf !== '1d' && dayTape.isLoading))}
+        narrative={chartReading?.line ?? null}
+        onClose={() => setShowChart(false)}
+        onTf={(next) => {
+          if (isMarketTf(next)) setTf(next)
+        }}
+        paint={chartPaint}
+        points={chartCloses}
+        rr={estimate.rr}
+        stance={verdict?.stance ?? 'WAIT'}
+        target={estimate.target}
+        targetFromShadow={estimate.targetFromShadow}
+        tf={tf}
+        ticker={row.ticker}
+        visible={showChart}
+      />
+    </View>
+  )
+}
+
+function EasyRead({
+  verdict,
+  fail,
+  whyOpen,
+  onToggleWhy,
+  onToggleModel,
+}: {
+  verdict: Verdict
+  fail: string
+  whyOpen: boolean
+  onToggleWhy: () => void
+  onToggleModel: () => void
+}) {
+  const tone = stanceTone[verdict.stance]
+  return (
+    <View style={styles.easy}>
+      <Text style={styles.easyKicker}>The read</Text>
+      <Text style={[styles.easyStance, { color: tone.fg }]}>{verdict.plain}</Text>
+      <Text style={styles.easyBody}>{verdict.watchNow}</Text>
+      {verdict.facts.length > 0 ? (
+        <View style={styles.easyFacts}>
+          {verdict.facts.map((fact) => (
+            <Text key={fact} style={styles.easyFact}>
+              {fact}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+      {fail ? <Text style={styles.easyFail}>{fail}</Text> : null}
+      <Pressable accessibilityRole="button" onPress={onToggleWhy} style={styles.modelLink}>
+        <Text style={styles.modelLinkText}>{whyOpen ? 'Hide the reason' : 'Why this read'}</Text>
+      </Pressable>
+      {whyOpen ? (
+        <View style={styles.whyStack}>
+          {verdict.supports.map((line) => (
+            <Text key={`for-${line}`} style={styles.whyFor}>
+              {line}
+            </Text>
+          ))}
+          {verdict.contradicts.map((line) => (
+            <Text key={`risk-${line}`} style={styles.whyRisk}>
+              {line}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+      <Pressable accessibilityRole="button" onPress={onToggleModel} style={styles.modelLink}>
+        <Text style={styles.modelLinkText}>See the model</Text>
+      </Pressable>
     </View>
   )
 }
@@ -513,23 +728,69 @@ const styles = StyleSheet.create({
     gap: 8,
     padding: 12,
   },
-  chartDriver: { color: colors.primary, fontFamily: fonts.monoBold, fontSize: 11 },
-  chartFooter: {
-    borderTopColor: colors.hairline,
-    borderTopWidth: 1,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingTop: 8,
-  },
-  chartMeta: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 11 },
   detailDrawer: { gap: 4, padding: 12 },
   drawerRow: { flexDirection: 'row', justifyContent: 'space-between' },
   drawerText: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 11 },
+  easy: { gap: 12 },
+  easyBody: { color: colors.onSurface, fontFamily: fonts.body, fontSize: 16, lineHeight: 22 },
+  easyFact: {
+    color: colors.onSurface,
+    fontFamily: fonts.monoBold,
+    fontSize: 13,
+    fontVariant: ['tabular-nums'],
+  },
+  easyFacts: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  easyFail: { color: colors.onSurface, fontFamily: fonts.bodyMedium, fontSize: 15, lineHeight: 20 },
+  easyKicker: { color: colors.onSurfaceVariant, fontFamily: fonts.bodyMedium, fontSize: 13 },
+  easyStance: { fontFamily: fonts.display, fontSize: 40, letterSpacing: -0.4 },
+  estimate: { gap: 14 },
+  estimateCopy: { flex: 1, gap: 2 },
+  estimateInvalid: { color: colors.onSurface, flex: 1, fontFamily: fonts.bodyMedium, fontSize: 15, lineHeight: 20 },
+  estimateKicker: { color: colors.onSurfaceVariant, fontFamily: fonts.monoBold, fontSize: 10, letterSpacing: 1.1 },
+  estimatePrice: {
+    color: colors.onSurface,
+    fontFamily: fonts.monoBold,
+    fontSize: 22,
+    fontVariant: ['tabular-nums'],
+  },
+  estimateStance: { fontFamily: fonts.display, fontSize: 32, letterSpacing: 0.2 },
+  estimateTop: { alignItems: 'flex-end', flexDirection: 'row', justifyContent: 'space-between' },
+  hChip: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.hairline,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    flex: 1,
+    gap: 2,
+    paddingVertical: 8,
+  },
+  hOn: { color: '#FFFFFF' },
+  hPct: { color: colors.onSurface, fontFamily: fonts.monoBold, fontSize: 12, fontVariant: ['tabular-nums'] },
+  hTf: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10 },
+  horizonRow: { flexDirection: 'row', gap: 6 },
+  invalidRow: { alignItems: 'center', flexDirection: 'row', gap: 8 },
+  invalidTick: { borderRadius: 2, height: 18, width: 3 },
+  meterBlock: { gap: 6, position: 'relative' },
+  meterDot: {
+    backgroundColor: colors.surfaceContainerLowest,
+    borderRadius: 999,
+    borderWidth: 3,
+    height: 14,
+    marginLeft: -7,
+    position: 'absolute',
+    top: -3,
+    width: 14,
+  },
+  meterDown: { backgroundColor: colors.tertiary, borderBottomLeftRadius: 999, borderTopLeftRadius: 999, height: 8 },
+  meterHigh: { color: colors.success, fontFamily: fonts.monoBold, fontSize: 11, fontVariant: ['tabular-nums'] },
+  meterLabels: { flexDirection: 'row', justifyContent: 'space-between' },
+  meterLow: { color: colors.tertiary, fontFamily: fonts.monoBold, fontSize: 11, fontVariant: ['tabular-nums'] },
+  meterTrack: { borderRadius: 999, flexDirection: 'row', height: 8, overflow: 'hidden' },
+  meterUp: { backgroundColor: colors.success, borderBottomRightRadius: 999, borderTopRightRadius: 999, height: 8 },
   engineCard: { gap: 12 },
-  engineHeader: { flexDirection: 'row', justifyContent: 'space-between' },
-  engineSummary: { color: colors.primary, fontFamily: fonts.body, fontSize: 12.5, marginTop: 4 },
+  engineSummary: { color: colors.onSurface, fontFamily: fonts.body, fontSize: 13, lineHeight: 18 },
   engineTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 16 },
-  engineTitleCol: { flex: 1, gap: 4 },
   engineTitleRow: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   evidenceCard: {
     backgroundColor: colors.surfaceContainerLow,
@@ -554,6 +815,8 @@ const styles = StyleSheet.create({
   headerMeta: { flex: 1 },
   lineLabel: { color: colors.onSurfaceVariant, flex: 1, fontFamily: fonts.body, fontSize: 13 },
   lineRow: { flexDirection: 'row', gap: 12, justifyContent: 'space-between' },
+  modelLink: { alignSelf: 'flex-start', justifyContent: 'center', minHeight: 44 },
+  modelLinkText: { color: colors.primary, fontFamily: fonts.bodyMedium, fontSize: 15 },
   noChartText: {
     color: colors.onSurfaceVariant,
     fontFamily: fonts.body,
@@ -580,18 +843,7 @@ const styles = StyleSheet.create({
   },
   proStack: { gap: 10 },
   proTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 14 },
-  readMorePill: {
-    alignItems: 'center',
-    backgroundColor: colors.crimsonSoft,
-    borderColor: colors.crimsonLine,
-    borderRadius: radii.full,
-    borderWidth: 1,
-    flexDirection: 'row',
-    gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-  },
-  readMoreText: { color: colors.primary, fontFamily: fonts.monoBold, fontSize: 10.5 },
+  infoBtn: { alignItems: 'center', height: 28, justifyContent: 'center', marginLeft: 'auto', width: 28 },
   sectionLink: { paddingHorizontal: 4, paddingVertical: 2 },
   sectionLinkText: { color: colors.primary, fontFamily: fonts.monoBold, fontSize: 11 },
   riskBanner: {
@@ -606,6 +858,8 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   riskText: { color: colors.onErrorContainer, flex: 1, fontFamily: fonts.label, fontSize: 12 },
+  openChart: { alignItems: 'center', flexDirection: 'row', gap: 4, justifyContent: 'center' },
+  openChartText: { color: colors.primary, fontFamily: fonts.monoBold, fontSize: 12 },
   screen: { backgroundColor: colors.background, flex: 1 },
   scrollBody: { gap: 14, paddingHorizontal: 16, paddingTop: 14 },
   stickyHeader: {
@@ -619,19 +873,6 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
     paddingHorizontal: 16,
   },
-  tfChip: {
-    borderRadius: radii.full,
-    borderWidth: 1,
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 6,
-  },
-  tfChipOff: { backgroundColor: colors.surfaceContainerLow, borderColor: colors.hairline },
-  tfChipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
-  tfRow: { flexDirection: 'row', gap: 6 },
-  tfText: { fontFamily: fonts.monoBold, fontSize: 11.5 },
-  tfTextOff: { color: colors.onSurface },
-  tfTextOn: { color: '#FFFFFF' },
   ticker: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 19 },
   tickerLine: { alignItems: 'center', flexDirection: 'row', gap: 8 },
   tile: {
@@ -657,6 +898,9 @@ const styles = StyleSheet.create({
   },
   universeText: { color: colors.onSurfaceVariant, fontFamily: fonts.monoBold, fontSize: 11 },
   watchBody: { color: colors.onSurface, fontFamily: fonts.body, fontSize: 13.5, lineHeight: 19 },
+  whyFor: { color: colors.onSuccessContainer, fontFamily: fonts.body, fontSize: 14, lineHeight: 20 },
+  whyRisk: { color: colors.onWarningContainer, fontFamily: fonts.body, fontSize: 14, lineHeight: 20 },
+  whyStack: { gap: 8 },
   watchBox: {
     backgroundColor: colors.crimsonSoft,
     borderColor: colors.crimsonLine,

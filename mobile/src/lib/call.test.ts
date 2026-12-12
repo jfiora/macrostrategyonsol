@@ -102,8 +102,8 @@ test('a signed rwa payload names the kind and leaves the memo terms alone', () =
 })
 
 test('labels stay empty when the value is missing', () => {
-  assert.equal(sideLabel('long'), 'Bullish')
-  assert.equal(sideLabel('short'), 'Bearish')
+  assert.equal(sideLabel('long'), 'Up')
+  assert.equal(sideLabel('short'), 'Down')
   assert.equal(resultLabel('win'), 'Confirmed')
   assert.equal(resultLabel('loss'), 'Missed')
   assert.equal(resultLabel('flat'), 'Flat')
@@ -249,10 +249,10 @@ test('horizons, range bandPct, and 1-sig Memo v2 match the social contract', asy
   assert.equal(terms.expiresAt, '2026-12-05T18:15:00.000Z')
   assert.equal(terms.horizon, '15m')
   assert.equal(terms.bandPct, 0.008)
-  assert.equal(sideLabel('range'), 'Range')
+  assert.equal(sideLabel('range'), 'Flat')
   assert.match(
     resolutionRuleText({ side: 'range', horizon: '15m', price: 133.25, bandPct: 0.008 }),
-    /15m Range: Confirmed if expiry stays within ±0\.8% of \$133\.25/,
+    /15m Flat: Confirmed if the price stays within ±0\.8% of \$133\.25/,
   )
 
   const memoV2 = await memoV2ForTerms(terms, {
