@@ -31,6 +31,7 @@ function AppTabs() {
 
   return (
     <Tabs
+      backBehavior="initialRoute"
       screenOptions={{
         headerShown: false,
         sceneStyle: { backgroundColor },
@@ -40,6 +41,7 @@ function AppTabs() {
       }}
       tabBar={(props) => <ShellUiTabBar {...props} />}
     >
+      <Tabs.Screen name="index" options={{ hidden: true }} />
       <Tabs.Screen name="screener" options={{ title: 'Tape' }} />
       <Tabs.Screen name="feed" options={{ title: 'Theses' }} />
       <Tabs.Screen name="follows" options={{ title: 'Brief' }} />

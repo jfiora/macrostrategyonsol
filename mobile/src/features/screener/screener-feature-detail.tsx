@@ -320,6 +320,10 @@ function Detail({
               />
             ) : tape.isPending ? (
               <ScreenerUiLoading label={`Reading ${tf} closed-candle tape…`} />
+            ) : tape.isError ? (
+              <Text style={styles.noChartText}>
+                Could not load {tf} chart ({errorText(tape.error)}).
+              </Text>
             ) : (
               <Text style={styles.noChartText}>No {tf} candle series available for this asset.</Text>
             )}
