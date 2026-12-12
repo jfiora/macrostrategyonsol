@@ -357,6 +357,8 @@ pub struct Reading {
     pub risk: String,
     pub entry: Option<f64>,
     pub level: Option<f64>,
+    pub target: Option<f64>,
+    pub rr: Option<f64>,
     pub atr: Option<f64>,
     pub candle_time: Option<i64>,
 }
@@ -372,6 +374,8 @@ impl From<&TapeReading> for Reading {
             risk: r.risk.clone(),
             entry: r.entry,
             level: r.level,
+            target: r.target,
+            rr: r.rr,
             atr: r.atr,
             candle_time: r.candle_time,
         }
@@ -385,10 +389,23 @@ pub struct TapeBody {
     pub source: &'static str,
     pub tf: &'static str,
     pub step: i64,
+    /// Real granularity of the candles in seconds. It can differ from `step` on proxy sources.
+    pub bar_seconds: i64,
+    /// `bar` = per-bar volume, `unavailable` = the source has no per-bar volume (candle `v` is 0).
+    pub volume_quality: &'static str,
     pub note: String,
     pub candles: Vec<Candle>,
     pub reading: Reading,
     pub paint: Paint,
+}
+
+/// Intraday spot and RWA proxy series only carry a rolling 24h volume, which is not a per-bar volume.
+fn volume_quality(source: &str, tf: Timeframe) -> &'static str {
+    if source == "coingecko-onchain" || !tf.is_intraday() {
+        "bar"
+    } else {
+        "unavailable"
+    }
 }
 
 fn finish_tape(
@@ -396,11 +413,21 @@ fn finish_tape(
     label: String,
     source: &'static str,
     tf: Timeframe,
-    candles: Vec<Candle>,
+    mut candles: Vec<Candle>,
     reserve_usd: Option<f64>,
     custom_note: Option<String>,
 ) -> TapeBody {
-    let reading_full = analytics::score_tape(&candles, TapeContext { reserve_usd, gap_pct: None, off_hours: false, parity_span: None });
+    let volume_quality = volume_quality(source, tf);
+    if volume_quality == "unavailable" {
+        for c in candles.iter_mut() {
+            c.v = 0.0;
+        }
+    }
+    let bar_seconds = candles.windows(2).map(|w| w[1].t - w[0].t).filter(|d| *d > 0).min().unwrap_or_else(|| tf.step());
+    let reading_full = analytics::score_tape(
+        &candles,
+        TapeContext { reserve_usd, gap_pct: None, off_hours: false, parity_span: None, volume_unreliable: volume_quality == "unavailable" },
+    );
     let note = if candles.len() < analytics::MIN_CLOSED_CANDLES {
         closed_candle_note(candles.len())
     } else if let Some(n) = custom_note {
@@ -419,6 +446,8 @@ fn finish_tape(
         source,
         tf: tf.label(),
         step: tf.step(),
+        bar_seconds,
+        volume_quality,
         note,
         candles,
         reading,
@@ -469,75 +498,61 @@ pub fn candles_from_market_chart(chart: &Value, step_sec: i64, now_ms: i64) -> V
     closed_candles(groups.into_values().collect(), now_ms, step_sec)
 }
 
-fn attach_intraday_volumes(candles: &mut [Candle], chart_body: Option<&Value>, step_sec: i64) {
-    let Some(vols) = chart_body.and_then(|c| c.get("total_volumes")).and_then(Value::as_array) else {
-        return;
-    };
-    let mut pts: BTreeMap<i64, f64> = BTreeMap::new();
-    for pair in vols {
-        let Some(arr) = pair.as_array().filter(|a| a.len() >= 2) else { continue };
-        let (Some(ts_raw), Some(vol)) = (arr[0].as_f64(), arr[1].as_f64()) else { continue };
-        if !ts_raw.is_finite() || !vol.is_finite() || vol < 0.0 {
-            continue;
-        }
-        let ts_sec = if ts_raw > 10_000_000_000.0 { (ts_raw / 1000.0).floor() as i64 } else { ts_raw as i64 };
-        pts.insert(ts_sec, vol);
-    }
-    if pts.is_empty() {
-        return;
-    }
-    for c in candles.iter_mut() {
-        let lo = c.t - step_sec;
-        let hi = c.t + step_sec;
-        let in_win: Vec<f64> = pts.range(lo..=hi).map(|(_, v)| *v).collect();
-        if !in_win.is_empty() {
-            c.v = in_win.iter().sum::<f64>() / in_win.len() as f64;
-        } else if let Some((_, v)) = pts.range(..=c.t).next_back().or_else(|| pts.range(c.t..).next()) {
-            c.v = *v;
-        }
-    }
-}
-
 async fn load_spot_tape(cg: &Cg, coin: &str, tf: Timeframe, label: &str, now: i64) -> Result<TapeBody, ApiError> {
     let enc = encode_uri_component(coin);
     let name = if label.is_empty() { coin.to_string() } else { label.to_string() };
     if tf.is_intraday() {
-        let days = if tf == Timeframe::Hour4 { 7 } else { 1 };
-        let ohlc_path = format!("/coins/{enc}/ohlc?vs_currency=usd&days={days}");
-        let chart_path = format!("/coins/{enc}/market_chart?vs_currency=usd&days={days}");
-        let (ohlc_res, chart_res) = tokio::join!(
-            cg.get(&ohlc_path, Duration::from_secs(60)),
-            cg.get(&chart_path, Duration::from_secs(60)),
-        );
-        let ohlc_body = ohlc_res.map_err(cg_error)?;
-        let chart_body = chart_res.ok();
+        // Granularity is set by CoinGecko from `days`: 1-2 days = 30m, 3-30 days = 4h.
+        // Paid plans can ask for hourly bars with `interval=hourly` (1/7/14/30/90 days).
+        // `/market_chart` is not used here: its volume is a rolling 24h series, not per-bar volume.
+        let (days, interval) = match tf {
+            Timeframe::Hour4 => ("30", None),
+            Timeframe::Hour1 => ("7", Some("hourly")),
+            _ => ("1", None),
+        };
+        let path = |iv: Option<&str>| match iv {
+            Some(iv) => format!("/coins/{enc}/ohlc?vs_currency=usd&days={days}&interval={iv}"),
+            None => format!("/coins/{enc}/ohlc?vs_currency=usd&days={days}"),
+        };
+        let ohlc_body = match cg.get(&path(interval), Duration::from_secs(60)).await {
+            Ok(body) => body,
+            Err(_) if interval.is_some() => {
+                cg.get(&format!("/coins/{enc}/ohlc?vs_currency=usd&days=1"), Duration::from_secs(60)).await.map_err(cg_error)?
+            }
+            Err(e) => return Err(cg_error(e)),
+        };
         let mut parsed = read_spot_ohlc(&ohlc_body, None).map_err(|m| fail(&m))?;
         let raw_step = parsed.windows(2).map(|w| (w[1].t - w[0].t).max(MIN15)).min().unwrap_or(tf.step());
         if tf == Timeframe::Hour1 && raw_step < HOUR {
             parsed = bucket(&parsed, |t| t - t.rem_euclid(HOUR));
         }
         let step_close = if tf == Timeframe::Min15 { raw_step.max(MIN15) } else { tf.step() };
-        attach_intraday_volumes(&mut parsed, chart_body.as_deref(), step_close);
         let candles = closed_candles(parsed, now, step_close);
         if candles.is_empty() {
             return Err(fail("Not enough closed candles."));
         }
         let note = match tf {
-            Timeframe::Min15 => "CoinGecko global spot OHLC (days=1 30m proxy, not a Solana pool)".to_string(),
-            Timeframe::Hour1 => "CoinGecko global spot OHLC (days=1 1h proxy, not a Solana pool)".to_string(),
-            Timeframe::Hour4 => "CoinGecko global spot OHLC (days=7 4h proxy, not a Solana pool)".to_string(),
-            _ => "CoinGecko global spot OHLC (proxy, not a Solana pool)".to_string(),
+            Timeframe::Min15 => format!("CoinGecko global spot OHLC ({}m bars, not a Solana pool; no per-bar volume)", raw_step.max(MIN15) / 60),
+            Timeframe::Hour1 => "CoinGecko global spot OHLC (1h bars, not a Solana pool; no per-bar volume)".to_string(),
+            _ => "CoinGecko global spot OHLC (4h bars, not a Solana pool; no per-bar volume)".to_string(),
         };
         return Ok(finish_tape(String::new(), name, "coingecko-spot", tf, candles, None, Some(note)));
     }
 
-    let ohlc_path = format!("/coins/{enc}/ohlc?vs_currency=usd&days=180");
+    // Without `interval`, 31+ days come back as 4-day bars. `interval=daily` (paid plans) gives true daily bars.
+    let ohlc_path = format!("/coins/{enc}/ohlc?vs_currency=usd&days=180&interval=daily");
     let chart_path = format!("/coins/{enc}/market_chart?vs_currency=usd&days=90&interval=daily");
     let (ohlc_res, chart_res) = tokio::join!(
         cg.get(&ohlc_path, Duration::from_secs(3 * 60)),
         cg.get(&chart_path, Duration::from_secs(3 * 60)),
     );
-    let ohlc_body = ohlc_res.map_err(cg_error)?;
+    let ohlc_body = match ohlc_res {
+        Ok(body) => body,
+        Err(_) => cg
+            .get(&format!("/coins/{enc}/ohlc?vs_currency=usd&days=90"), Duration::from_secs(3 * 60))
+            .await
+            .map_err(cg_error)?,
+    };
     let chart_body = chart_res.ok();
     let daily = closed_candles(read_spot_ohlc(&ohlc_body, chart_body.as_deref()).map_err(|m| fail(&m))?, now, DAY);
     let candles = match tf {
@@ -769,7 +784,7 @@ mod phase1_tests {
             "/coins/bitcoin?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false&sparkline=false".into(),
             ok(json!({"id": "bitcoin", "platforms": {}})),
         );
-        r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=180".into(), ok(spot_ohlc_payload(start, 26)));
+        r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=180&interval=daily".into(), ok(spot_ohlc_payload(start, 26)));
         r.insert("/coins/bitcoin/market_chart?vs_currency=usd&days=90&interval=daily".into(), ok(spot_chart_payload(start, 26)));
         let cg = Cg::replay(r, now_ms, ORIGIN);
 
@@ -847,7 +862,7 @@ mod phase1_tests {
             "/coins/bitcoin?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false&sparkline=false".into(),
             ok(json!({"id": "bitcoin", "platforms": {}})),
         );
-        r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=180".into(), ok(spot_ohlc_payload(start, 25)));
+        r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=180&interval=daily".into(), ok(spot_ohlc_payload(start, 25)));
         r.insert("/coins/bitcoin/market_chart?vs_currency=usd&days=90&interval=daily".into(), ok(spot_chart_payload(start, 25)));
         let cg = Arc::new(Cg::replay(r, now_ms, ORIGIN));
 
@@ -924,9 +939,15 @@ mod phase1_tests {
             })
             .collect();
         r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=1".into(), ok(Value::Array(day1_rows)));
-        r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=7".into(), ok(Value::Array(day7_rows)));
-        r.insert("/coins/bitcoin/market_chart?vs_currency=usd&days=1".into(), ok(json!({"total_volumes": []})));
-        r.insert("/coins/bitcoin/market_chart?vs_currency=usd&days=7".into(), ok(json!({"total_volumes": []})));
+        r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=30".into(), ok(Value::Array(day7_rows)));
+        let hourly_rows: Vec<Value> = (0..48)
+            .map(|i| {
+                let t_ms = ((now_ms / 1000) - (48 - i) * HOUR) * 1000;
+                let base = 89_000.0 + (i as f64) * 40.0;
+                json!([t_ms, base, base + 90.0, base - 60.0, base + 20.0])
+            })
+            .collect();
+        r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=7&interval=hourly".into(), ok(Value::Array(hourly_rows)));
 
         let cg = Cg::replay(r, now_ms, ORIGIN);
         for (tf, step) in [(Timeframe::Min15, 900), (Timeframe::Hour1, 3600), (Timeframe::Hour4, 14_400)] {
@@ -942,7 +963,36 @@ mod phase1_tests {
             assert_eq!(btc.tf, tf.label());
             assert!(btc.candles.len() >= 20);
             assert!(btc.reading.atr.is_some());
+            // Spot intraday has no per-bar volume: it is declared, zeroed and excluded from the score.
+            assert_eq!(btc.volume_quality, "unavailable");
+            assert!(btc.candles.iter().all(|c| c.v == 0.0));
+            assert_eq!(btc.reading.factors.volume, 0);
+            assert_eq!(sol.volume_quality, "bar");
         }
+    }
+
+    #[tokio::test]
+    async fn spot_bars_declare_their_real_granularity() {
+        let start = 1_790_000_000;
+        let now_ms = (start + 10 * DAY) * 1000;
+        let mut r = HashMap::new();
+        r.insert(
+            "/coins/bitcoin?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false&sparkline=false".into(),
+            ok(json!({"id": "bitcoin", "platforms": {}})),
+        );
+        let rows: Vec<Value> = (0..48)
+            .map(|i| {
+                let t_ms = ((now_ms / 1000) - (48 - i) * 1800) * 1000;
+                let base = 90_000.0 + (i as f64) * 50.0;
+                json!([t_ms, base, base + 120.0, base - 80.0, base + 30.0])
+            })
+            .collect();
+        r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=1".into(), ok(Value::Array(rows)));
+        let cg = Cg::replay(r, now_ms, ORIGIN);
+        let btc = load_tape(&cg, "", "bitcoin", Timeframe::Min15, "BTC").await.expect("15m spot");
+        assert_eq!(btc.tf, "15m");
+        assert_eq!(btc.bar_seconds, 1800);
+        assert!(btc.note.contains("30m bars"));
     }
 
     #[test]

@@ -611,7 +611,7 @@ mod tests {
             "/coins/bitcoin?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false&sparkline=false".into(),
             ok(json!({"id": "bitcoin", "platforms": {}})),
         );
-        r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=180".into(), ok(bullish_spot_ohlc_rows(start_sec)));
+        r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=180&interval=daily".into(), ok(bullish_spot_ohlc_rows(start_sec)));
         r.insert("/coins/bitcoin/market_chart?vs_currency=usd&days=90&interval=daily".into(), ok(spot_vols(start_sec)));
         // broken-coin has no mocked /coins/broken-coin endpoint -> partial failure must NOT abort screener!
 
@@ -661,7 +661,7 @@ mod tests {
             "/coins/ethereum?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false&sparkline=false".into(),
             ok(json!({"id": "ethereum", "platforms": {}})),
         );
-        r.insert("/coins/ethereum/ohlc?vs_currency=usd&days=180".into(), ok(Value::Array(choppy_ohlc)));
+        r.insert("/coins/ethereum/ohlc?vs_currency=usd&days=180&interval=daily".into(), ok(Value::Array(choppy_ohlc)));
         r.insert("/coins/ethereum/market_chart?vs_currency=usd&days=90&interval=daily".into(), ok(spot_vols(start_sec)));
 
         let cg = Cg::replay(r, now_ms, ORIGIN);

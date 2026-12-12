@@ -8,6 +8,8 @@ use crate::tape::Candle;
 
 pub const MIN_CLOSED_CANDLES: usize = 20;
 pub const MIN_POOL_RESERVE_USD: f64 = 10_000.0;
+/// Minimum reward to risk for a v1 directional setup (the v2 engine requires 2.0).
+pub const MIN_SETUP_RR: f64 = 1.0;
 const MAX_POOL_RESERVE_USD: f64 = 250_000.0;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -46,6 +48,9 @@ pub struct TapeContext {
     pub gap_pct: Option<f64>,
     pub off_hours: bool,
     pub parity_span: Option<f64>,
+    /// The source has no per-bar volume (e.g. a rolling 24h series on intraday spot).
+    /// The volume factor is then excluded and the score is rescaled to 100.
+    pub volume_unreliable: bool,
 }
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
@@ -142,6 +147,8 @@ pub struct TapeReading {
     pub risk: String,
     pub entry: Option<f64>,
     pub level: Option<f64>,
+    pub target: Option<f64>,
+    pub rr: Option<f64>,
     pub atr: Option<f64>,
     pub candle_time: Option<i64>,
     pub long_score: u32,
@@ -472,12 +479,12 @@ fn score_manipulation(candles: &[Candle], ctx: TapeContext) -> (u32, u32, Option
     // RWA NYSE gap premium (reversion or confirmation when |gap| >= 1%, amplified off-hours).
     if let Some(gap) = ctx.gap_pct.filter(|g| g.is_finite() && g.abs() >= 1.0) {
         let rev_boost = if ctx.off_hours && gap.abs() >= 2.5 { 5.0 } else { 3.0 };
-        if gap <= -1.0 && (long_pts > 0.0 || ctx.off_hours) {
+        if gap <= -1.0 && long_pts > 0.0 {
             long_pts += rev_boost;
         } else if gap >= 1.0 && long_pts >= 15.0 {
             long_pts += 2.0;
         }
-        if gap >= 1.0 && (short_pts > 0.0 || ctx.off_hours) {
+        if gap >= 1.0 && short_pts > 0.0 {
             short_pts += rev_boost;
         } else if gap <= -1.0 && short_pts >= 15.0 {
             short_pts += 2.0;
@@ -713,6 +720,8 @@ pub fn score_tape(candles: &[Candle], ctx: TapeContext) -> TapeReading {
             risk: reason,
             entry: None,
             level: None,
+            target: None,
+            rr: None,
             atr: None,
             candle_time: last.map(|c| c.t),
             long_score: 0,
@@ -744,12 +753,15 @@ pub fn score_tape(candles: &[Candle], ctx: TapeContext) -> TapeReading {
     let (long_poi, best_long_poi) = score_poi(&long_pois, last_c, atr_now);
     let (short_poi, best_short_poi) = score_poi(&short_pois, last_c, atr_now);
 
-    let vol_pts = score_volume(candles, ctx.reserve_usd);
+    let vol_pts = if ctx.volume_unreliable { 0 } else { score_volume(candles, ctx.reserve_usd) };
+    // Without a reliable volume series the factor is excluded; totals are rescaled to 100.
+    let max_raw: f64 = if ctx.volume_unreliable { 85.0 } else { 100.0 };
+    let rescale = |raw: u32| -> u32 { (f64::from(raw) * 100.0 / max_raw).round().clamp(0.0, 100.0) as u32 };
 
     let long_factors = Factors { manipulation: long_manip, structure: long_struct, zone: long_zone, poi: long_poi, volume: vol_pts };
     let short_factors = Factors { manipulation: short_manip, structure: short_struct, zone: short_zone, poi: short_poi, volume: vol_pts };
-    let long_score = long_factors.total();
-    let short_score = short_factors.total();
+    let long_score = rescale(long_factors.total());
+    let short_score = rescale(short_factors.total());
     let margin = long_score.abs_diff(short_score);
 
     let (best_bias, best_score, best_factors) = if long_score >= short_score {
@@ -761,8 +773,10 @@ pub fn score_tape(candles: &[Candle], ctx: TapeContext) -> TapeReading {
     let thin_pool = ctx.reserve_usd.is_some_and(|r| !r.is_finite() || r < MIN_POOL_RESERVE_USD);
     let wide_parity = ctx.off_hours && ctx.parity_span.is_some_and(|p| p.is_finite() && p >= 2.5);
     let moderate_parity = ctx.off_hours && ctx.parity_span.is_some_and(|p| p.is_finite() && p >= 0.75);
-    let (side, entry, level, guardrail, mut risk, line) = if thin_pool {
+    let (side, entry, level, target, rr, guardrail, mut risk, line) = if thin_pool {
         (
+            None,
+            None,
             None,
             None,
             None,
@@ -774,6 +788,8 @@ pub fn score_tape(candles: &[Candle], ctx: TapeContext) -> TapeReading {
         let span = ctx.parity_span.unwrap_or(0.0);
         let reason = format!("Off-hours issuer divergence ({span:.2}% spread across issuers).");
         (
+            None,
+            None,
             None,
             None,
             None,
@@ -794,12 +810,27 @@ pub fn score_tape(candles: &[Candle], ctx: TapeContext) -> TapeReading {
                 swing_high + pad
             }
         };
+        let target_val = match best_bias {
+            Bias::Long => high_20,
+            Bias::Short => low_20,
+        };
+        let risk_dist = (entry_val - level_val).abs();
+        let reward_dist = match best_bias {
+            Bias::Long => target_val - entry_val,
+            Bias::Short => entry_val - target_val,
+        };
+        let rr_val = if risk_dist > 1e-12 { reward_dist / risk_dist } else { 0.0 };
+        if rr_val < MIN_SETUP_RR {
+            let reason = format!("Reward to risk {rr_val:.1}R is below the {MIN_SETUP_RR:.1}R minimum.");
+            (None, None, None, None, Some(rr_val), Some("low_rr"), reason.clone(), format!("Wait ({best_score}/100): {reason}"))
+        } else {
         let tier = if best_score >= 75 { "A+ Setup" } else { "Setup" };
         let dir_word = if best_bias == Bias::Long { "Long" } else { "Short" };
         let inv_dir = if best_bias == Bias::Long { "below" } else { "above" };
         let risk = format!("{tier} ({best_score}/100): invalidation {inv_dir} {} (5d swing ± 0.5 ATR).", fmt_price(level_val));
         let line = format!("{dir_word} {tier} ({best_score}/100) · entry {} · invalidation {}", fmt_price(entry_val), fmt_price(level_val));
-        (Some(best_bias.as_str()), Some(entry_val), Some(level_val), None, risk, line)
+        (Some(best_bias.as_str()), Some(entry_val), Some(level_val), Some(target_val), Some(rr_val), None, risk, line)
+        }
     } else if margin < 12 {
         let pos = if high_20 > low_20 { (last_c - low_20) / (high_20 - low_20) } else { 0.5 };
         let conflict = (ema8_now > ema21_now && pos > 0.65) || (ema8_now < ema21_now && pos < 0.35);
@@ -812,6 +843,8 @@ pub fn score_tape(candles: &[Candle], ctx: TapeContext) -> TapeReading {
             None,
             None,
             None,
+            None,
+            None,
             Some("low_margin"),
             reason.clone(),
             format!("Wait ({best_score}/100): {reason}"),
@@ -819,6 +852,8 @@ pub fn score_tape(candles: &[Candle], ctx: TapeContext) -> TapeReading {
     } else {
         let reason = "Technical score below setup threshold (<60).".to_string();
         (
+            None,
+            None,
             None,
             None,
             None,
@@ -871,6 +906,8 @@ pub fn score_tape(candles: &[Candle], ctx: TapeContext) -> TapeReading {
         risk,
         entry,
         level,
+        target,
+        rr,
         atr: atr_now.is_finite().then_some(atr_now),
         candle_time: Some(last_t),
         long_score,
@@ -1025,7 +1062,7 @@ mod tests {
     fn fewer_than_twenty_closed_candles_always_returns_wait_with_zero_score() {
         for count in [0, 1, 10, 19] {
             let candles: Vec<Candle> = (0..count).map(|i| bar(i, 100.0, 102.0, 98.0, 101.0, 1000.0)).collect();
-            let reading = score_tape(&candles, TapeContext { reserve_usd: Some(500_000.0), gap_pct: None, off_hours: false, parity_span: None });
+            let reading = score_tape(&candles, TapeContext { reserve_usd: Some(500_000.0), gap_pct: None, off_hours: false, parity_span: None, volume_unreliable: false });
             assert_eq!(reading.side, None, "count={count}");
             assert_eq!(reading.score, 0, "count={count}");
             assert_eq!(reading.factors, Factors::default(), "count={count}");
@@ -1059,11 +1096,11 @@ mod tests {
     #[test]
     fn thin_pool_liquidity_forces_wait_guardrail_even_on_strong_pattern() {
         let candles = bullish_uptrend_fvg_sweep_candles();
-        let healthy = score_tape(&candles, TapeContext { reserve_usd: Some(250_000.0), gap_pct: None, off_hours: false, parity_span: None });
+        let healthy = score_tape(&candles, TapeContext { reserve_usd: Some(250_000.0), gap_pct: None, off_hours: false, parity_span: None, volume_unreliable: false });
         assert!(healthy.score >= 70, "expected strong pattern >= 70, got {}", healthy.score);
         assert_eq!(healthy.side, Some("long"));
 
-        let thin = score_tape(&candles, TapeContext { reserve_usd: Some(5_000.0), gap_pct: None, off_hours: false, parity_span: None });
+        let thin = score_tape(&candles, TapeContext { reserve_usd: Some(5_000.0), gap_pct: None, off_hours: false, parity_span: None, volume_unreliable: false });
         assert_eq!(thin.side, None);
         assert_eq!(thin.guardrail, Some("thin_liquidity"));
         assert_eq!(thin.risk, "Thin pool liquidity (<$10k USD).");
@@ -1074,7 +1111,7 @@ mod tests {
     #[test]
     fn deterministic_bullish_uptrend_pullback_fvg_sweep_scores_long_above_seventy() {
         let candles = bullish_uptrend_fvg_sweep_candles();
-        let reading = score_tape(&candles, TapeContext { reserve_usd: Some(300_000.0), gap_pct: Some(-1.5), off_hours: true, parity_span: None });
+        let reading = score_tape(&candles, TapeContext { reserve_usd: Some(300_000.0), gap_pct: Some(-1.5), off_hours: true, parity_span: None, volume_unreliable: false });
         assert_eq!(reading.side, Some("long"), "reading={reading:?}");
         assert!(reading.score >= 70, "expected >= 70, got {}", reading.score);
         assert!(reading.margin >= 12);
@@ -1104,7 +1141,7 @@ mod tests {
                 v: c.v,
             })
             .collect();
-        let reading = score_tape(&bear, TapeContext { reserve_usd: Some(300_000.0), gap_pct: Some(1.5), off_hours: true, parity_span: None });
+        let reading = score_tape(&bear, TapeContext { reserve_usd: Some(300_000.0), gap_pct: Some(1.5), off_hours: true, parity_span: None, volume_unreliable: false });
         assert_eq!(reading.side, Some("short"), "reading={reading:?}");
         assert!(reading.score >= 70, "expected >= 70, got {}", reading.score);
         assert!(reading.margin >= 12);
@@ -1124,7 +1161,7 @@ mod tests {
             let c = 100.0 + dir * 0.5;
             candles.push(bar(i, o, 102.0, 98.0, c, 1_000.0));
         }
-        let reading = score_tape(&candles, TapeContext { reserve_usd: Some(250_000.0), gap_pct: None, off_hours: false, parity_span: None });
+        let reading = score_tape(&candles, TapeContext { reserve_usd: Some(250_000.0), gap_pct: None, off_hours: false, parity_span: None, volume_unreliable: false });
         assert_eq!(reading.side, None);
         assert!(reading.margin < 12 || reading.score < 60, "reading={reading:?}");
         assert!(reading.score > 0);
@@ -1138,7 +1175,7 @@ mod tests {
         let candles = bullish_uptrend_fvg_sweep_candles();
         let moderate = score_tape(
             &candles,
-            TapeContext { reserve_usd: Some(300_000.0), gap_pct: Some(-1.8), off_hours: true, parity_span: Some(0.9) },
+            TapeContext { reserve_usd: Some(300_000.0), gap_pct: Some(-1.8), off_hours: true, parity_span: Some(0.9), volume_unreliable: false },
         );
         assert_eq!(moderate.side, Some("long"));
         assert!(moderate.risk.contains("Off-hours NYSE gap -1.80%"), "risk={}", moderate.risk);
@@ -1146,7 +1183,7 @@ mod tests {
 
         let divergent = score_tape(
             &candles,
-            TapeContext { reserve_usd: Some(300_000.0), gap_pct: Some(-1.8), off_hours: true, parity_span: Some(2.8) },
+            TapeContext { reserve_usd: Some(300_000.0), gap_pct: Some(-1.8), off_hours: true, parity_span: Some(2.8), volume_unreliable: false },
         );
         assert_eq!(divergent.side, None);
         assert_eq!(divergent.guardrail, Some("issuer_divergence"));
@@ -1228,5 +1265,40 @@ mod tests {
         assert_eq!(score_poi(&[zone], 102.0, atr_now).0, 10); // d = 1.00 -> 10
         assert_eq!(score_poi(&[zone], 103.0, atr_now).0, 5); // d = 1.50 -> 5
         assert_eq!(score_poi(&[zone], 103.2, atr_now).0, 0); // d = 1.60 > 1.5 -> 0
+    }
+
+    #[test]
+    fn unreliable_volume_zeroes_the_factor_and_rescales_the_score() {
+        let candles = bullish_uptrend_fvg_sweep_candles();
+        let ctx = |unreliable| TapeContext { reserve_usd: None, gap_pct: None, off_hours: false, parity_span: None, volume_unreliable: unreliable };
+        let with_vol = score_tape(&candles, ctx(false));
+        let without = score_tape(&candles, ctx(true));
+        assert_eq!(without.factors.volume, 0);
+        assert_eq!(without.factors.manipulation, with_vol.factors.manipulation);
+        // The remaining 85 points are rescaled to 100, so the score is not penalised for missing data.
+        let raw = without.factors.total();
+        let expected = (f64::from(raw) * 100.0 / 85.0).round() as u32;
+        assert_eq!(without.long_score.max(without.short_score), expected);
+    }
+
+    #[test]
+    fn off_hours_gap_alone_gives_no_manipulation_points() {
+        let flat: Vec<Candle> = (0..30).map(|i| bar(i, 100.0, 100.5, 99.5, 100.0, 1000.0)).collect();
+        let ctx = TapeContext { reserve_usd: Some(300_000.0), gap_pct: Some(-3.0), off_hours: true, parity_span: None, volume_unreliable: false };
+        let (long, short, mark) = score_manipulation(&flat, ctx);
+        assert_eq!((long, short), (0, 0));
+        assert!(mark.is_none());
+    }
+
+    #[test]
+    fn a_published_setup_carries_a_target_and_a_reward_to_risk() {
+        let candles = bullish_uptrend_fvg_sweep_candles();
+        let ctx = TapeContext { reserve_usd: Some(500_000.0), gap_pct: None, off_hours: false, parity_span: None, volume_unreliable: false };
+        let reading = score_tape(&candles, ctx);
+        assert_eq!(reading.side, Some("long"));
+        let (entry, level, target, rr) = (reading.entry.unwrap(), reading.level.unwrap(), reading.target.unwrap(), reading.rr.unwrap());
+        assert!(target > entry && entry > level);
+        assert!(rr >= MIN_SETUP_RR);
+        assert!(((target - entry) / (entry - level) - rr).abs() < 1e-9);
     }
 }

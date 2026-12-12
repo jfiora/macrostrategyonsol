@@ -756,6 +756,7 @@ pub async fn build_session_desk_assets(cg: &Cg, ids: &[String]) -> Result<(i64, 
             gap_pct: gap,
             off_hours: !in_regular_session(now),
             parity_span,
+            volume_unreliable: false,
         };
         let tape = if onchain_daily.len() >= MIN_CLOSED_CANDLES {
             let addr = pool.address.as_ref().expect("onchain_daily requires pool address");

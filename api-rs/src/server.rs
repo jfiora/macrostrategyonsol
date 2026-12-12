@@ -652,7 +652,7 @@ mod phase2_http_tests {
             vols.push(json!([(start_sec + i as i64 * day) * 1000, 1_000.0]));
         }
         vols.push(json!([(start_sec + 19 * day) * 1000, 2_800.0]));
-        r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=180".into(), ok(Value::Array(ohlc)));
+        r.insert("/coins/bitcoin/ohlc?vs_currency=usd&days=180&interval=daily".into(), ok(Value::Array(ohlc)));
         r.insert("/coins/bitcoin/market_chart?vs_currency=usd&days=90&interval=daily".into(), ok(json!({"total_volumes": vols})));
 
         let cg = Arc::new(Cg::replay(r, now_ms, ORIGIN));
