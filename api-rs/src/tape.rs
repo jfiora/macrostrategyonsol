@@ -383,6 +383,7 @@ impl From<&TapeReading> for Reading {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TapeBody {
     pub address: String,
     pub label: String,
@@ -397,6 +398,53 @@ pub struct TapeBody {
     pub candles: Vec<Candle>,
     pub reading: Reading,
     pub paint: Paint,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine_v2: Option<crate::engine::EngineV2Reading>,
+}
+
+impl TapeBody {
+    /// Switch the primary `reading` and `paint` fields to the v2 structural SMC + Wyckoff
+    /// engine (invoked when the client requests `engine=v2`), preserving full response shape.
+    pub fn promote_v2(&mut self) {
+        let Some(v2) = self.engine_v2.as_ref() else {
+            return;
+        };
+        let shadow = self.paint.shadow.clone();
+        self.paint = crate::engine::paint_from_v2(v2, &self.candles, shadow);
+        self.reading.side = v2.side;
+        self.reading.lean = v2.lean;
+        self.reading.score = v2.quality_score;
+        self.reading.line = v2.narrative.clone();
+        if let Some(plan) = &v2.plan {
+            self.reading.entry = Some(plan.entry);
+            self.reading.level = Some(plan.stop);
+            self.reading.target = Some(plan.tp1);
+            self.reading.rr = Some(plan.rr);
+        } else {
+            self.reading.entry = None;
+            self.reading.level = None;
+            self.reading.target = None;
+            self.reading.rr = None;
+        }
+        self.reading.atr = v2.atr;
+    }
+}
+
+/// Build causal higher-timeframe closed bars directly from `candles` (no extra API call).
+fn derive_htf_bias(candles: &[Candle], tf: Timeframe) -> Option<crate::engine::HtfBias> {
+    let (htf_step, htf_label) = match tf {
+        Timeframe::Min15 => (HOUR, "1h"),
+        Timeframe::Hour1 => (4 * HOUR, "4h"),
+        Timeframe::Hour4 => (DAY, "1d"),
+        Timeframe::Day => (7 * DAY, "1w"),
+        _ => return None,
+    };
+    let mut grouped = bucket(candles, |t| t - t.rem_euclid(htf_step));
+    // Drop the currently forming HTF bucket to guarantee zero look-ahead.
+    if grouped.len() > 1 {
+        grouped.pop();
+    }
+    crate::engine::analyze_htf_bias(&grouped, htf_label)
 }
 
 /// Intraday spot and RWA proxy series only carry a rolling 24h volume, which is not a per-bar volume.
@@ -440,6 +488,18 @@ fn finish_tape(
         "CoinGecko global spot OHLC (proxy, not a Solana pool)".to_string()
     };
     let reading = Reading::from(&reading_full);
+    let htf_bias = derive_htf_bias(&candles, tf);
+    let engine_v2 = Some(crate::engine::analyze_v2(
+        &candles,
+        crate::engine::EngineContext {
+            reserve_usd,
+            gap_pct: None,
+            off_hours: false,
+            parity_span: None,
+            volume_unreliable: volume_quality == "unavailable",
+            htf_bias,
+        },
+    ));
     TapeBody {
         address,
         label,
@@ -452,6 +512,7 @@ fn finish_tape(
         candles,
         reading,
         paint: reading_full.paint,
+        engine_v2,
     }
 }
 
@@ -876,6 +937,18 @@ mod phase1_tests {
         let body: Value = res.json().await.unwrap();
         assert_eq!(body["source"], "coingecko-spot");
         assert_eq!(body["candles"].as_array().unwrap().len(), 25);
+        assert_eq!(body["barSeconds"], DAY);
+        assert_eq!(body["volumeQuality"], "bar");
+        assert_eq!(body["engineV2"]["version"], "v2");
+
+        let res_v2 = reqwest::get(format!("http://{addr}/tape?coin=bitcoin&tf=1d&engine=v2")).await.unwrap();
+        assert_eq!(res_v2.status(), 200);
+        let body_v2: Value = res_v2.json().await.unwrap();
+        assert_eq!(body_v2["engineV2"]["version"], "v2");
+        assert_eq!(body_v2["reading"]["line"], body_v2["engineV2"]["narrative"]);
+
+        let res_bad = reqwest::get(format!("http://{addr}/tape?coin=bitcoin&tf=1d&engine=v3")).await.unwrap();
+        assert_eq!(res_bad.status(), 400);
 
         server.abort();
     }

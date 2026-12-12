@@ -456,8 +456,17 @@ async fn tape(State(state): State<Arc<AppState>>, Query(params): Query<Params>) 
     if coin.is_empty() && rwa.is_empty() && !crate::tape::is_base58_address(pool) {
         return bad("No Solana pool on this name.");
     }
+    let engine = param(&params, "engine");
+    if !matches!(engine, "" | "v1" | "v2") {
+        return bad("Engine must be v1 or v2.");
+    }
     match crate::tape::load_tape_with_rwa(&state.cg, pool, coin, rwa, tf, param(&params, "label")).await {
-        Ok(body) => Json(body).into_response(),
+        Ok(mut body) => {
+            if engine == "v2" {
+                body.promote_v2();
+            }
+            Json(body).into_response()
+        }
         Err(error) => api_error(error),
     }
 }
