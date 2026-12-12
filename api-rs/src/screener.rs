@@ -20,7 +20,7 @@ use crate::{
     news::load_news,
     sessiondesk::{ApiError, SessionAsset, build_session_desk_assets},
     snapshots::iso,
-    tape::{Timeframe, load_tape},
+    tape::{Timeframe, load_tape, load_tape_with_rwa},
 };
 
 const ALL_PER_CRYPTO_CATEGORY: usize = 12;
@@ -103,6 +103,8 @@ pub struct ScreenerSummary {
 pub struct ScreenerResponse {
     pub source: &'static str,
     pub universe: &'static str,
+    /// Timeframe the tape of every row was scored on (`1d` by default).
+    pub tf: &'static str,
     pub fetched_at: String,
     pub partial: bool,
     pub summary: ScreenerSummary,
@@ -162,6 +164,7 @@ pub fn filter_response(all: &ScreenerResponse, universe: Universe) -> ScreenerRe
     ScreenerResponse {
         source: all.source,
         universe: key,
+        tf: all.tf,
         fetched_at: all.fetched_at.clone(),
         partial: all.partial,
         summary,
@@ -182,7 +185,7 @@ async fn load_insight_counts(cg: &Cg) -> HashMap<String, usize> {
     counts
 }
 
-async fn score_rwa_row(cg: &Cg, asset: &SessionAsset, insight_counts: &HashMap<String, usize>) -> ScreenerRow {
+async fn score_rwa_row(cg: &Cg, asset: &SessionAsset, insight_counts: &HashMap<String, usize>, tf: Timeframe) -> ScreenerRow {
     let news_index = match asset.coin_id.as_deref() {
         Some(id) if !id.is_empty() => load_news(cg, id).await.mood.index,
         _ => 50.0,
@@ -194,33 +197,37 @@ async fn score_rwa_row(cg: &Cg, asset: &SessionAsset, insight_counts: &HashMap<S
         .unwrap_or(0)
         + insight_counts.get(&asset.id).copied().unwrap_or(0);
 
-    let (source, tape_side, lean, tape_score, guardrail_active, factors, entry, level, atr, risk, has_reading) = match &asset.tape {
-        Some(card) => (
-            card.source.unwrap_or("coingecko-onchain"),
-            card.side,
-            card.lean,
-            card.score,
-            card.side.is_none(),
-            card.factors,
-            card.entry,
-            card.level,
-            card.atr,
-            card.risk.clone(),
-            card.score > 0 || card.side.is_some(),
-        ),
-        None => (
-            "unavailable",
-            None,
-            "neutral",
-            0,
-            true,
-            Factors::default(),
-            None,
-            None,
-            None,
-            "No Solana pool tape available.".to_string(),
-            false,
-        ),
+    type TapeFields = (&'static str, Option<&'static str>, &'static str, u32, bool, Factors, Option<f64>, Option<f64>, Option<f64>, String, bool);
+    let unavailable = |risk: &str| -> TapeFields {
+        ("unavailable", None, "neutral", 0, true, Factors::default(), None, None, None, risk.to_string(), false)
+    };
+    let (source, tape_side, lean, tape_score, guardrail_active, factors, entry, level, atr, risk, has_reading): TapeFields = if tf == Timeframe::Day {
+        match &asset.tape {
+            Some(card) => (
+                card.source.unwrap_or("coingecko-onchain"),
+                card.side,
+                card.lean,
+                card.score,
+                card.side.is_none(),
+                card.factors,
+                card.entry,
+                card.level,
+                card.atr,
+                card.risk.clone(),
+                card.score > 0 || card.side.is_some(),
+            ),
+            None => unavailable("No Solana pool tape available."),
+        }
+    } else {
+        // Intraday: score the pool (or the tokenized proxy) on the requested timeframe, never reuse the daily card.
+        let pool = asset.pool.address.as_deref().unwrap_or("");
+        match load_tape_with_rwa(cg, pool, "", &asset.id, tf, &asset.ticker).await {
+            Ok(tape) => {
+                let r = tape.reading;
+                (tape.source, r.side, r.lean, r.score, r.side.is_none(), r.factors, r.entry, r.level, r.atr, r.risk, r.score > 0 || r.side.is_some())
+            }
+            Err(_) => unavailable("No intraday tape available."),
+        }
     };
 
     let conviction = if has_reading {
@@ -279,11 +286,11 @@ async fn score_rwa_row(cg: &Cg, asset: &SessionAsset, insight_counts: &HashMap<S
     }
 }
 
-async fn score_crypto_row(cg: &Cg, coin: &CoinChoice, insight_counts: &HashMap<String, usize>) -> (ScreenerRow, bool) {
+async fn score_crypto_row(cg: &Cg, coin: &CoinChoice, insight_counts: &HashMap<String, usize>, tf: Timeframe) -> (ScreenerRow, bool) {
     let universe = if coin.category == "solana" { "solana" } else { "majors" };
     let asset_type = if coin.category == "solana" { "Solana" } else { "Major" };
     let (tape_res, news) = tokio::join!(
-        load_tape(cg, "", &coin.id, Timeframe::Day, &coin.ticker),
+        load_tape(cg, "", &coin.id, tf, &coin.ticker),
         load_news(cg, &coin.id),
     );
     let insight_hits = insight_counts.get(&coin.id).copied().unwrap_or(0);
@@ -396,7 +403,7 @@ async fn score_crypto_row(cg: &Cg, coin: &CoinChoice, insight_counts: &HashMap<S
     }
 }
 
-pub async fn build_screener(cg: &Cg, universe: Universe) -> Result<ScreenerResponse, ApiError> {
+pub async fn build_screener(cg: &Cg, universe: Universe, tf: Timeframe) -> Result<ScreenerResponse, ApiError> {
     let need_rwa = matches!(universe, Universe::All | Universe::Rwa);
     let need_crypto = matches!(universe, Universe::All | Universe::Solana | Universe::Majors);
 
@@ -456,13 +463,13 @@ pub async fn build_screener(cg: &Cg, universe: Universe) -> Result<ScreenerRespo
     let rwa_ref = &rwa_assets;
     let counts_ref = &insight_counts;
     let rwa_rows = map_pool(rwa_assets.len(), SCREENER_CONCURRENCY, |i| {
-        async move { score_rwa_row(cg, &rwa_ref[i], counts_ref).await }.boxed()
+        async move { score_rwa_row(cg, &rwa_ref[i], counts_ref, tf).await }.boxed()
     })
     .await;
 
     let crypto_ref = &crypto_candidates;
     let crypto_results = map_pool(crypto_candidates.len(), SCREENER_CONCURRENCY, |i| {
-        async move { score_crypto_row(cg, &crypto_ref[i], counts_ref).await }.boxed()
+        async move { score_crypto_row(cg, &crypto_ref[i], counts_ref, tf).await }.boxed()
     })
     .await;
 
@@ -480,6 +487,7 @@ pub async fn build_screener(cg: &Cg, universe: Universe) -> Result<ScreenerRespo
     Ok(ScreenerResponse {
         source: "coingecko",
         universe: universe.as_str(),
+        tf: tf.label(),
         fetched_at: iso(cg.now_ts()),
         partial,
         summary,
@@ -616,7 +624,7 @@ mod tests {
         // broken-coin has no mocked /coins/broken-coin endpoint -> partial failure must NOT abort screener!
 
         let cg = Cg::replay(r, now_ms, ORIGIN);
-        let res = build_screener(&cg, Universe::All).await.expect("screener survives partial failure");
+        let res = build_screener(&cg, Universe::All, Timeframe::Day).await.expect("screener survives partial failure");
         assert!(res.partial);
         assert_eq!(res.rows.len(), 3);
         assert!(res.rows[0].conviction_score >= res.rows[1].conviction_score);
@@ -665,7 +673,7 @@ mod tests {
         r.insert("/coins/ethereum/market_chart?vs_currency=usd&days=90&interval=daily".into(), ok(spot_vols(start_sec)));
 
         let cg = Cg::replay(r, now_ms, ORIGIN);
-        let res = build_screener(&cg, Universe::All).await.expect("screener succeeds");
+        let res = build_screener(&cg, Universe::All, Timeframe::Day).await.expect("screener succeeds");
         assert_eq!(res.rows.len(), 1);
         let row = &res.rows[0];
         assert_eq!(row.side, None);

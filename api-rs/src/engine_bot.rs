@@ -14,12 +14,23 @@ use crate::{
 
 const DEFAULT_API_BASE: &str = "https://api-production-e29f050e.up.railway.app";
 const DEFAULT_SOCIAL_BASE: &str = "https://social-production-b7aab98f.up.railway.app";
-const DEFAULT_HORIZON: &str = "15m";
+const DEFAULT_HORIZON: &str = "1h";
 const DEFAULT_MAX_PER_CYCLE: usize = 4;
 const DEFAULT_INTERVAL_SECS: u64 = 1800;
 const MIN_BAND_PCT: f64 = 0.0035;
 const MAX_BAND_PCT: f64 = 0.25;
 const MIN_BALANCE_LAMPORTS: u64 = 50_000;
+
+/// The timeframe the engine must read to take a call of the given horizon.
+/// A call is judged at its expiry, so the signal has to come from a tape of comparable scale.
+pub fn decision_tf(horizon: &str) -> &'static str {
+    match horizon {
+        "15m" => "15m",
+        "1h" => "1h",
+        "4h" => "4h",
+        _ => "1d",
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -265,7 +276,7 @@ pub async fn run_cycle(kp: &Keypair, rpc: &Rpc, cfg: &EngineConfig) -> Result<us
         .build()
         .map_err(|e| e.to_string())?;
 
-    let screener_url = format!("{}/screener?universe=all", cfg.api_base);
+    let screener_url = format!("{}/screener?universe=all&tf={}", cfg.api_base, decision_tf(&cfg.horizon));
     let screener_resp = http
         .get(&screener_url)
         .send()
@@ -478,5 +489,13 @@ mod tests {
         let posted = seen.posted.lock().unwrap();
         assert_eq!(posted.len(), 2);
         task.abort();
+    }
+
+    #[test]
+    fn the_decision_timeframe_matches_the_call_horizon() {
+        assert_eq!(decision_tf("15m"), "15m");
+        assert_eq!(decision_tf("1h"), "1h");
+        assert_eq!(decision_tf("4h"), "4h");
+        assert_eq!(decision_tf("24h"), "1d");
     }
 }

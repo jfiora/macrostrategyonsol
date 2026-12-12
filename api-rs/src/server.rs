@@ -71,6 +71,8 @@ pub struct AppState {
     weekend_cache: Mutex<HashMap<String, WeekendEntry>>,
     weekend_refreshing: Mutex<HashSet<String>>,
     screener_cache: Mutex<HashMap<&'static str, (Instant, ScreenerResponse)>>,
+    /// Intraday screener builds (`tf` != 1d), keyed `universe:tf`. Short TTL, no stale serving.
+    screener_tf_cache: Mutex<HashMap<String, (Instant, ScreenerResponse)>>,
     screener_refreshing: Mutex<HashSet<&'static str>>,
     screener_build_lock: tokio::sync::Mutex<()>,
 }
@@ -84,6 +86,7 @@ impl AppState {
             weekend_cache: Mutex::new(HashMap::new()),
             weekend_refreshing: Mutex::new(HashSet::new()),
             screener_cache: Mutex::new(HashMap::new()),
+            screener_tf_cache: Mutex::new(HashMap::new()),
             screener_refreshing: Mutex::new(HashSet::new()),
             screener_build_lock: tokio::sync::Mutex::new(()),
         }
@@ -291,7 +294,7 @@ async fn refresh_screener(state: &Arc<AppState>, universe: Universe) {
             .get(key)
             .is_some_and(|(at, _)| at.elapsed() < SCREENER_FRESH);
         if !already_fresh
-            && let Ok(fresh) = screener::build_screener(&state.cg, universe).await
+            && let Ok(fresh) = screener::build_screener(&state.cg, universe, crate::tape::Timeframe::Day).await
         {
             state.screener_cache.lock().unwrap().insert(key, (Instant::now(), fresh));
         }
@@ -368,9 +371,30 @@ async fn load_screener_cached(state: &Arc<AppState>, universe: Universe) -> Resu
             return Ok(body.clone());
         }
     }
-    let built = screener::build_screener(&state.cg, universe).await?;
+    let built = screener::build_screener(&state.cg, universe, crate::tape::Timeframe::Day).await?;
     if !state.cg.is_replay() {
         state.screener_cache.lock().unwrap().insert(key, (Instant::now(), built.clone()));
+    }
+    Ok(built)
+}
+
+/// Intraday screener: `tf` = 15m, 1h or 4h. Cached 60 s per `universe:tf`.
+async fn load_screener_tf(state: &Arc<AppState>, universe: Universe, tf: crate::tape::Timeframe) -> Result<ScreenerResponse, crate::sessiondesk::ApiError> {
+    const TTL: Duration = Duration::from_secs(60);
+    let key = format!("{}:{}", universe.as_str(), tf.label());
+    let fresh = |state: &Arc<AppState>| {
+        state.screener_tf_cache.lock().unwrap().get(&key).filter(|(at, _)| at.elapsed() < TTL).map(|(_, body)| body.clone())
+    };
+    if !state.cg.is_replay() && let Some(hit) = fresh(state) {
+        return Ok(hit);
+    }
+    let _guard = state.screener_build_lock.lock().await;
+    if !state.cg.is_replay() && let Some(hit) = fresh(state) {
+        return Ok(hit);
+    }
+    let built = screener::build_screener(&state.cg, universe, tf).await?;
+    if !state.cg.is_replay() {
+        state.screener_tf_cache.lock().unwrap().insert(key, (Instant::now(), built.clone()));
     }
     Ok(built)
 }
@@ -379,7 +403,19 @@ async fn screener_route(State(state): State<Arc<AppState>>, Query(params): Query
     let Some(universe) = Universe::parse(param(&params, "universe")) else {
         return (StatusCode::BAD_REQUEST, Json(json!({ "message": "Universe must be all, rwa, solana, or majors." }))).into_response();
     };
-    match load_screener_cached(&state, universe).await {
+    let tf = match param(&params, "tf") {
+        "" => crate::tape::Timeframe::Day,
+        raw => match crate::tape::Timeframe::parse(raw) {
+            Some(tf @ (crate::tape::Timeframe::Min15 | crate::tape::Timeframe::Hour1 | crate::tape::Timeframe::Hour4 | crate::tape::Timeframe::Day)) => tf,
+            _ => return (StatusCode::BAD_REQUEST, Json(json!({ "message": "tf must be 15m, 1h, 4h, or 1d." }))).into_response(),
+        },
+    };
+    let loaded = if tf == crate::tape::Timeframe::Day {
+        load_screener_cached(&state, universe).await
+    } else {
+        load_screener_tf(&state, universe, tf).await
+    };
+    match loaded {
         Ok(body) => Json(body).into_response(),
         Err(error) => api_error(error),
     }
@@ -675,6 +711,8 @@ mod phase2_http_tests {
         assert_eq!(ins_json["insights"][0]["title"], "SOL growth");
 
         assert_eq!(client.get(format!("{base}/screener?universe=invalid")).send().await.unwrap().status(), 400);
+        assert_eq!(client.get(format!("{base}/screener?universe=all&tf=2h")).send().await.unwrap().status(), 400);
+        assert_eq!(client.get(format!("{base}/screener?universe=all&tf=1w")).send().await.unwrap().status(), 400);
         let scr_res = client.get(format!("{base}/screener?universe=all")).send().await.unwrap();
         assert_eq!(scr_res.status(), 200);
         let scr_json: Value = scr_res.json().await.unwrap();
@@ -864,6 +902,7 @@ mod screener_keeper_tests {
         let dummy = ScreenerResponse {
             source: "coingecko",
             universe: "all",
+            tf: "1d",
             fetched_at: "2026-12-05T12:00:00Z".into(),
             partial: false,
             summary: screener::ScreenerSummary { top_setup: None, largest_rwa_dislocation: None, top_solana_mover: None },

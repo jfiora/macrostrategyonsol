@@ -1878,7 +1878,7 @@ struct ScreenerSignals {
 impl Signals for ScreenerSignals {
     fn sides<'a>(&'a self) -> BoxFuture<'a, Option<HashMap<String, String>>> {
         Box::pin(async move {
-            let built = crate::screener::build_screener(&self.cg, crate::screener::Universe::All)
+            let built = crate::screener::build_screener(&self.cg, crate::screener::Universe::All, crate::tape::Timeframe::Day)
                 .await
                 .ok()?;
             let mut map = HashMap::new();
