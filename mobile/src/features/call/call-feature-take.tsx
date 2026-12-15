@@ -310,12 +310,13 @@ export function CallFeatureTake({
       const exp = Math.floor(nowMs() / 1000) + AUTH_TTL_SEC
       const kind = rwa ? 'rwa' : 'crypto'
       const memo = await memoV2ForTerms(terms, { nonce, exp, kind, engine })
-      // Single MWA wallet signature: immutable Memo v2 proof directly on Solana Devnet.
+      // Single MWA wallet signature: legacy Memo v2 signed in wallet and broadcast directly to Devnet RPC.
       const tx = await executeWalletSignAndSendTransaction({
         account,
         client,
         text: memo,
-        getTransactionSigner: wallet.getTransactionSigner,
+        signTransactions: wallet.signTransactions,
+        signAndSendTransactions: wallet.signAndSendTransactions,
       })
       setStep('confirm')
       await waitForConfirmation({ rpcUrl: cluster.url, signature: tx })
