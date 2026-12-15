@@ -11,7 +11,11 @@ import { createClusterProps } from '@/features/cluster/data-access/create-cluste
 import { ShellUiThemeStatusBar } from '@/features/shell/ui/shell-ui-theme-status-bar'
 import { colors } from '@/theme/theme'
 
-const identity: AppIdentity = { name: 'MacroStrategy', uri: 'macrostrategy://app' }
+const identity: AppIdentity = {
+  icon: '/favicon.png',
+  name: 'MacroStrategy',
+  uri: 'https://macrostrategyapp.com',
+}
 const queryClient = new QueryClient()
 const clusterConfig = createClusterProps()
 

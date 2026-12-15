@@ -142,8 +142,8 @@ export function WalletConnectModal({ visible, onClose }: { visible: boolean; onC
             <View style={styles.body}>
               <View style={styles.infoBox}>
                 <Text style={styles.infoText}>
-                  Connect your Solana Mobile wallet (Phantom, Solflare, or Seed Vault) to seal immutable Memo theses on
-                  Devnet.
+                  Connect your Solana Mobile wallet (Phantom, Solflare, or Seed Vault) to seal immutable Memo calls on
+                  Devnet. If using Phantom, enable Settings → Developer Settings → Testnet Mode (Solana Devnet).
                 </Text>
                 <View style={styles.perksRow}>
                   <View style={styles.perk}>
