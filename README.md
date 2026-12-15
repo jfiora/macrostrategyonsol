@@ -1,98 +1,134 @@
 # MacroStrategy
 
-Un repo, dos momentos. Cada cifra visible sale de un campo de CoinGecko. Si el dato no llegó, la pantalla muestra `—`, nunca `0`. La atribución en pantalla es `Data by Coingecko API`.
+> **24/7 Wall Street & Solana Conviction Desk — Native Android App for Solana Seeker**  
+> *Verify the noise. Seal the thesis. Zero deletes.*
 
-## Antes del 1 dic 2026
+MacroStrategy is a native Android application built for **Solana Mobile Seeker** (`Expo` + `React Native` + `Mobile Wallet Adapter`) backed by a single stateless Rust API (`api-rs`) that keeps the CoinGecko API key strictly server-side.
 
-`api-rs`, `web`, el recorder y el oracle. A las 16:00 ET, con el mercado cerrado, y a las 09:30 ET, la web muestra cuánto se movió en Solana un stock, ETF o commodity tokenizado respecto del último cierre de la NYSE, si el pool tenía reserva, si los emisores de la misma unidad coincidían, y si el lunes confirmó el precio anclado antes de la campana.
+Every visible figure comes from a real CoinGecko API field. Missing data is rendered as `—`, never `0`. Off-hours tokenized equity prints are explicitly labeled as proxies. Attribution is shown across every data screen and exported share card: **`Data by CoinGecko API`**.
+
+---
+
+## Track Deliverables & What Was Built (Dec 1 – Dec 15, 2026)
+
+- **Track:** *Long Tail: Seeker Mobile Apps with CoinGecko Data* (CoinGecko API × Superteam × Solana Mobile)
+- **Before Dec 1, 2026:** The Rust backend (`api-rs/`), desktop prototype (`web/`), snapshot recorder, and devnet Weekend Oracle (`oracle`).
+- **Built from Dec 1 – Dec 15, 2026 (Hackathon Scope):**
+  - The native Android Seeker app in [`mobile/`](mobile/) scaffolded from `npx solana-mobile@latest create` (`expo-kit-wallet`).
+  - **Operational Brain (3-tab native UX):**
+    1. **`Tape`** — 24/7 RWA Weekend Gap monitor (tokenized stocks, ETFs, and gold vs. Friday 16:00 ET NYSE close), live Solana Screener, universal CoinGecko search, and **native Camera QR Scanner + 3-Second SPL Safety Grade (`A–F`)**.
+    2. **`Brief`** — Gesture-driven obsidian-crimson swipe deck (horizontal swipe between assets, vertical swipe up for the full-screen multi-timeframe SMC/Wyckoff dossier and CoinGecko news wire).
+    3. **`Calls`** — Serverless on-chain receipt ledger stored locally in MMKV: seal **Long**, **Short**, or **Wait (Range)** calls on any timeframe (`15m`, `1h`, `4h`, `24h`) via a **single MWA Memo v2 transaction on Solana Devnet**, auto-resolve against live CoinGecko prices at expiry with animated haptic stamp (`VerdictStamp`), and **share Form 8-K proof cards (PNG + scannable Explorer QR) directly to X**.
+  - **Real Execution Escape Hatch:** Direct **Trade on Jupiter** link on asset detail screens for real spot swaps outside the app (with clear mainnet disclaimer; MacroStrategy itself remains devnet-only and non-custodial).
+  - **Zero-Database Free Production Stack:** Stateless Rust `api` binary (`api-rs/Dockerfile` + [`render.yaml`](render.yaml)) deployable for $0 on Render, Hugging Face Spaces, or Google Cloud Run.
+  - **Solana dApp Store Ready:** Icon, feature banner, preview screenshots ([`mobile/assets/dapp-store/`](mobile/assets/dapp-store/)), `.skr` domain reverse resolution, and verified HTTPS-only release APK preflight.
+
+---
+
+## Visual Preview
+
+| 1. Tape & Weekend Gaps | 2. Operational Brief | 3. 3s Check & Seal | 4. Share Card to X |
+| :---: | :---: | :---: | :---: |
+| ![Tape](mobile/assets/dapp-store/previews/preview-01-tape.png) | ![Brief](mobile/assets/dapp-store/previews/preview-02-brief.png) | ![Check and Call](mobile/assets/dapp-store/previews/preview-03-check-and-call.png) | ![Share Card](mobile/assets/dapp-store/previews/preview-04-share-card.png) |
+
+---
+
+## Installable Release APK & Demo
+
+- **Release APK:** Download from [GitHub Releases](https://github.com/jfiora/longtail-coingeckoXsuperteam/releases/latest) *(built via `./scripts/release-apk.sh` against the public HTTPS `api-rs` deployment; contains zero API keys)*.
+- **Demo Video (≤ 3 min):** *Add link before final submission.*
+
+---
+
+## How CoinGecko API Is Used
+
+The CoinGecko API key (`x-cg-pro-api-key` or `x-cg-demo-api-key`, selected via `COINGECKO_API_PLAN`) lives **exclusively inside `api-rs`**. It is never placed in URLs, never bundled into the APK, and never exposed to the client.
+
+| Surface | CoinGecko API Endpoints (via `api-rs`) | Purpose |
+|---|---|---|
+| **24/7 Tokenized RWAs** | `GET /rwas/markets`, `GET /rwas/{id}?tokens=true`, `GET /rwas/{id}/market_chart` | Tokenized stocks/ETFs/gold vs. NYSE close, multi-issuer parity spreads, off-hours `tokenized_prices` proxy series. |
+| **Solana Onchain Long-Tail** | `GET /onchain/networks/solana/tokens/{mint}`, `.../pools`, `.../trades`, `.../info`, `.../top_holders`, `.../pools/{pool}/ohlcv/{minute\|hour\|day}` | **3-Second Safety Grade (`A–F`)** for any scanned/pasted SPL mint, real USD pool liquidity, buy/sell flow, and multi-timeframe closed candles (`15m`, `1h`, `4h`, `1d`). |
+| **Universal Discovery & Spot** | `GET /coins/markets`, `GET /coins/{id}`, `GET /coins/{id}/ohlc`, `GET /search` | Solana ecosystem & global majors screener, universal long-tail catalog search, and spot OHLC fallback. |
+| **Catalysts & News** | `GET /news`, `GET /insights` | Live headlines and market mood in the Brief dossier and Live Setups feed. |
+
+- **Caching & Speed:** `api-rs` pre-warms `/screener` and `/weekend` at boot and serves them stale-while-revalidate from memory.
+- **Public Surface:** Read-only (`GET`/`HEAD` only; all other HTTP methods return `405`).
+- **Attribution:** `Data by CoinGecko API` and `Not financial advice. Market data for informational verification only.` on data screens and exported share cards.
+
+---
+
+## How Solana Mobile Is Used
+
+- **Official Scaffold:** Created with `npx solana-mobile@latest create` (`expo-kit-wallet`). Runs as a native Android build (`expo run:android` / release APK — not Expo Go or a WebView).
+- **Mobile Wallet Adapter (MWA):** Uses `@wallet-ui/react-native-kit` + `@solana/kit` + `@solana-program/memo`. Works with **Seeker Seed Vault**, Phantom, Solflare, and Fake Wallet on Android emulators.
+- **1-Signature Onchain Memo v2 Proof (Devnet):**
+  - Canonical call terms `{asset, at, expiresAt, horizon, price, side, bandPct?, nonce, exp, kind, engine}` are SHA-256 hashed into `247macro:v2:<sha256>`.
+  - A single MWA approval signs and sends a Memo transaction (`MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr`) on **Solana Devnet**. No funds move (only the devnet memo fee; an in-app **Devnet SOL Faucet** button is built into the wallet modal and call card for fresh wallets).
+  - Every receipt embeds a **real scannable QR code** and deep link to Solana Explorer (`?cluster=devnet`) plus 1-tap **Share PNG** and **Post on X**.
+- **Native Hardware & Seeker Polish:**
+  - **Camera QR Scanner (`expo-camera`)** with torch toggle and haptic detection parsing raw base58 mints, `solana:` URIs, and Jupiter/DexScreener/Birdeye/Pump links.
+  - **`.skr` Domain Resolution** via `@solana-mobile/skr-domain` in the wallet header and modal.
+  - **Tactile Haptics & Local Notifications** (`expo-haptics`, `expo-notifications`) on scans, seals, expiries, and verdict stamps.
+
+---
+
+## Setup & Deployment
+
+### 1. Environment Variables (No Real Keys Committed)
+
+Copy the example files before running locally:
 
 ```bash
-npm install && npm run dev
+cp .env.example .env
+cp mobile/.env.example mobile/.env
 ```
 
-`npm run dev` levanta la API de Rust con `docker compose up -d --build api` en `http://127.0.0.1:8787` y Vite en `http://127.0.0.1:5173`. La API de Node que estaba en `api/` se borró. Sin clave, las rutas que piden CoinGecko responden 503.
+- Root [`.env.example`](.env.example): `COINGECKO_API_KEY`, `COINGECKO_API_PLAN` (`pro` or `demo`).
+- Mobile [`mobile/.env.example`](mobile/.env.example): `EXPO_PUBLIC_API_URL` (public HTTPS URL of `api-rs`, never a CoinGecko key).
 
-Copiá `.env.example` a `.env` en la raíz. El archivo no lleva claves.
+### 2. Free Production Deploy of `api-rs` (Render Blueprint)
 
-| Variable | Para qué |
-|---|---|
-| `COINGECKO_API_KEY` | Header de CoinGecko. No va en la URL ni al navegador. |
-| `COINGECKO_API_PLAN` | `pro` (Analyst o más) o `demo`. Pools y trades piden `pro`. |
-| `SOLANA_RPC_URL` | RPC del Memo. Default `https://api.devnet.solana.com`. |
-| `SOLANA_CLUSTER` | `devnet` por defecto. |
-| `SOLANA_KEYPAIR_PATH` | JSON de `solana-keygen`, relativo a la raíz. No se commitea. Lo montan solo `oracle` y `anchor`. |
-| `DATABASE_URL` | Postgres de `social`. No se commitea. `social` no monta keypair. |
+The mobile app only requires the single stateless Rust `api` binary. [`render.yaml`](render.yaml) configures a $0 Docker Web Service on Render using [`api-rs/Dockerfile.api`](api-rs/Dockerfile.api) (single-binary release build without LTO to fit free-tier build memory):
 
-El recorder graba snapshots. El `oracle` compromete el finde y el resultado en devnet. `GET /weekend` responde el último finde guardado que tiene Memo; si no hay ninguno firmado, responde la mesa de sesión en vivo con `memo: null`.
+1. Connect this repository in Render (**New + → Blueprint** or **Web Service → Docker** with Root Directory `api-rs` and Dockerfile Path `./Dockerfile.api`).
+2. Set `COINGECKO_API_KEY` and `COINGECKO_API_PLAN` (`pro` or `demo`) in Render Environment Variables.
+3. Point a free 10-minute cron ping (e.g. `cron-job.org`) at `GET https://<your-service>.onrender.com/health` to keep the in-memory screener warm.
 
-`docker compose run --rm backfill` escribe `data/backfill/weekends.json` desde precios tokenizados horarios. La API lo sirve en `/api/backfill`.
-
-El servicio `oracle` es el único que monta el keypair de devnet (solo lectura, `KEYPAIR_DIR`). El estado es `data/oracle.json`, servido en `GET /api/oracle`. `docker compose run --rm --no-deps --entrypoint oracle oracle simulate` no envía nada. `docker compose run --rm --no-deps --entrypoint oracle oracle verify` recomputa los registros desde la cadena.
-
-La liquidez es la reserva del pool contra la reserva guardada el viernes. Si la muestra de trades no cruza el cierre, no hay conteo.
-
-El proxy público de solo lectura que usa el APK v0.1 es `https://web-production-f8c49f90.up.railway.app/api`. nginx deja pasar `GET` y `HEAD`. `social` no pasa por ese proxy.
-
-## Desde el 1 dic 2026
-
-La app Android en `mobile/` (Expo, React Native, Mobile Wallet Adapter) y el binario `social` en `api-rs`. No es una web ni un webview.
-
-La app abre en Follows. La barra es Feed, Screener, Follows, Record y Profile. Screener lee el radar. El expediente de un activo muestra el veredicto, la evidencia y el modo Pro. Desde ahí se sella una tesis de papel: Bullish, Bearish o Wait, firmada como Memo en Solana devnet y guardada por `social`. A la hora, `social` la cierra contra el precio de CoinGecko. Record muestra las tesis resueltas y la tasa del motor y de cada auditor, siempre con `N`. Una tesis resuelta muestra el sello y una tarjeta para compartir.
-
-La clave de CoinGecko no entra en el APK. La app llama a `api-rs` y a `social`.
-
-Desarrollo en el emulador:
+### 3. Run Locally (Android Emulator + Local `api-rs`)
 
 ```bash
-./run-mobile.sh --check   # verifica Node, JDK 17, Android SDK, emulador y AVD
-./run-mobile.sh           # emulador + build de desarrollo (expo run:android)
-```
+# Start stateless Rust API on http://127.0.0.1:8787
+docker compose up -d --build api
 
-Por defecto la app apunta al demo público en https: `api` en `https://api-production-e29f050e.up.railway.app` y `social` en `https://social-production-b7aab98f.up.railway.app`. `--api-url` y `--social-url` (o `EXPO_PUBLIC_API_URL` y `EXPO_PUBLIC_SOCIAL_URL`) apuntan a otro origen. `--local` usa `http://10.0.2.2:8787` y `http://10.0.2.2:8790`; para eso corré `docker compose up -d --build api` y `docker compose --profile social up -d --build social`.
-
-El script busca el SDK en `ANDROID_HOME`, `~/Library/Android/sdk` (macOS) o `~/Android/Sdk` (Linux), y el JDK 17 en `JAVA_HOME`, `/usr/libexec/java_home -v 17`, Homebrew, `/usr/lib/jvm` o `~/.jdk`. Si falta algo, imprime el comando exacto para instalarlo. `--create-avd` instala la imagen del sistema y crea el AVD `macrostrategy` (`arm64-v8a` en Apple Silicon). `--metro-only` levanta solo Metro; `--no-emulator` no inicia el emulador. El log del emulador queda en `$TMPDIR/longtail-emulator.log`. `./run-mobile.sh --help` lista todo.
-
-### MacBook con Apple Silicon (M1 o posterior)
-
-```bash
-brew install node@22 && brew link --overwrite node@22
-brew install --cask zulu@17 android-studio
-```
-
-Abrí Android Studio una vez y completá el asistente; instala el SDK en `~/Library/Android/sdk`. En Settings > Languages & Frameworks > Android SDK > SDK Tools, marcá *Android SDK Command-line Tools (latest)* y *Android Emulator*. Después:
-
-```bash
+# Check Android toolchain and launch emulator + dev client
 ./run-mobile.sh --check
-./run-mobile.sh --create-avd   # instala system-images;android-36;google_apis;arm64-v8a y crea el AVD
-./run-mobile.sh                # las próximas veces alcanza con esto
+./run-mobile.sh --local
 ```
 
-Funciona con el bash 3.2 que trae macOS. La app usa el demo público; no hace falta Docker en la Mac.
+### 4. Build the Release APK
 
-El APK de release no acepta esas URLs. `scripts/release-apk.sh` solo acepta https público: rechaza localhost, la IP del emulador, la LAN y cualquier URL con query. `EXPO_PUBLIC_API_URL` para ese APK es `https://web-production-f8c49f90.up.railway.app/api`. `EXPO_PUBLIC_SOCIAL_URL` tiene que ser el origen https de `social`, no el proxy de la web. El demo público de `social` es `https://social-production-b7aab98f.up.railway.app`; va directo porque nginx no deja pasar `POST`. `mobile/.env.example` lista las variables de la app y no contiene claves.
+`scripts/release-apk.sh` enforces HTTPS-only public origins (rejecting `localhost`, LAN IPs, emulator loopback, and query strings):
 
-## Landing
+```bash
+EXPO_PUBLIC_API_URL="https://<your-api-host>" ./scripts/release-apk.sh
+```
 
-`landing/` es la landing de MacroStrategy: Vite + React, build estático, con el kit Desk vendorizado de `jfiora/ui-framework-v1`. El scoreboard del Weekend Oracle lee `GET /api/oracle` en vivo desde el navegador y muestra "unavailable" si falla; no hay números escritos a mano. Build: `cd landing && npm ci && npm run build` (sale en `landing/dist`).
+The signed/unsigned Android release APK is generated under `mobile/android/app/build/outputs/apk/release/`.
 
-Vercel: proyecto nuevo con *Root Directory* `landing`. El preset Vite se detecta solo (build `npm run build`, output `dist`). Detalles en [`landing/README.md`](landing/README.md).
+---
 
-## How Coingecko API is used
+## Verification & Security
 
-La clave va en el header `x-cg-pro-api-key` o `x-cg-demo-api-key`, según `COINGECKO_API_PLAN`. No va en la URL, ni en el navegador, ni en el APK.
+```bash
+# Rust backend tests
+cd api-rs && cargo test --locked
 
-En la web, la carta de la acción usa `GET /rwas/markets`, `GET /rwas/{id}/market_chart`, `GET /onchain/networks/solana/tokens/{mint}/pools` y `GET /onchain/networks/solana/tokens/{mint}/trades`. Cada cifra de la tabla enlaza el request.
+# Mobile typecheck, lint, unit tests & audit
+cd mobile && npm ci && npm run typecheck && npm run lint:check && npm test && npm audit
 
-En la app, Screener y el expediente leen `GET /screener`, `GET /tape` y `GET /weekend` de `api-rs`. El precio sellado y el precio al vencer salen de esa misma API. `social` cierra la tesis con el punto de CoinGecko más cercano al vencimiento: `/coins/{id}/market_chart` para crypto y `/rwas/{id}/market_chart` (`tokenized_prices`) para un RWA. Fuera del horario de la NYSE, ese precio de RWA se etiqueta como proxy tokenizado, no como cierre oficial.
+# Release URL preflight tests
+node --test scripts/release-urls.test.mjs
+```
 
-La atribución visible, también en la tarjeta compartida, es `Data by Coingecko API`.
-
-## How Solana Mobile is used
-
-La app se creó con `npx solana-mobile@latest create` (template `expo-kit-wallet`). No corre en Expo Go: Mobile Wallet Adapter usa módulos nativos, así que hace falta un development build (`npx expo run:android`) o el APK de release.
-
-En el emulador se prueba con Fake Wallet. Connect muestra la address. Sign message firma un mensaje de prueba. Sellar una tesis arma una transacción con un Memo del programa `MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr` en devnet; la wallet la firma y la envía, y `social` vuelve a leer ese Memo antes de guardar la tesis. El cluster de la app es devnet. No hay swap ni movimiento de fondos: el único costo es el fee de devnet del Memo. La pantalla enlaza la transacción en el explorer.
-
-## How Solana is used
-
-En el producto anterior al 1 dic, los pools de Solana son la reserva de la acción. El anchor de Rust manda un Memo del mismo programa con el hash del finde. La web enlaza esa transacción. El cluster por defecto es devnet.
+- Zero secrets in git or the APK bundle.
+- Solana transactions in-app are **devnet only** (paper calls); external Jupiter link clearly warns that real swaps happen outside the app on mainnet.

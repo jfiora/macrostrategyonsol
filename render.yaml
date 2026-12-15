@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: macrostrategy-api
+    runtime: docker
+    rootDir: api-rs
+    dockerfilePath: ./Dockerfile.api
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: COINGECKO_API_PLAN
+        value: pro
+      - key: COINGECKO_API_KEY
+        sync: false

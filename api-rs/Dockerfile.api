@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1
+# Lightweight Dockerfile for free-tier hosts (e.g. Render Free) that only need the stateless `api` binary.
+# Disables LTO and caps Cargo parallelism to stay comfortably inside free-tier build RAM limits.
+FROM rust:1-slim-trixie AS build
+WORKDIR /src
+ENV CARGO_PROFILE_RELEASE_LTO=false CARGO_BUILD_JOBS=2
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src/bin && touch src/lib.rs \
+ && for b in api record anchor backfill oracle social; do echo 'fn main() {}' > src/bin/$b.rs; done \
+ && cargo build --release --locked --bin api && rm -rf src
+COPY src ./src
+RUN touch src/lib.rs src/bin/api.rs && cargo build --release --locked --bin api
+
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates python3 && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/target/release/api /usr/local/bin/api
+ENV HOST=0.0.0.0 PORT=8787 DATA_DIR=/data
+EXPOSE 8787
+CMD ["api"]
