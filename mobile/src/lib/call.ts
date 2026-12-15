@@ -343,22 +343,27 @@ export async function waitForConfirmation(args: {
   const sleep = args.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)))
   const tries = args.tries ?? 15
   for (let attempt = 0; attempt < tries; attempt += 1) {
-    const response = await fetchImpl(args.rpcUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'getSignatureStatuses',
-        params: [[args.signature], { searchTransactionHistory: true }],
-      }),
-    })
-    const body = (await response.json().catch(() => null)) as {
-      result?: { value?: ({ confirmationStatus?: string; err?: unknown } | null)[] }
-    } | null
-    const status = body?.result?.value?.[0]
-    if (status?.err) throw new Error('The memo transaction failed on devnet.')
-    if (status && (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized')) return
+    try {
+      const response = await fetchImpl(args.rpcUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'getSignatureStatuses',
+          params: [[args.signature], { searchTransactionHistory: true }],
+        }),
+      })
+      const body = (await response.json().catch(() => null)) as {
+        result?: { value?: ({ confirmationStatus?: string; err?: unknown } | null)[] }
+      } | null
+      const status = body?.result?.value?.[0]
+      if (status?.err) throw new Error('The memo transaction failed on devnet.')
+      if (status && (status.confirmationStatus === 'confirmed' || status.confirmationStatus === 'finalized')) return
+    } catch (err) {
+      if (err instanceof Error && err.message === 'The memo transaction failed on devnet.') throw err
+      // Ignore transient DNS/network blips during app-switch resume and retry.
+    }
     await sleep(1000)
   }
   throw new Error('The memo transaction was not confirmed yet. Try again in a moment.')
