@@ -387,7 +387,7 @@ function Detail({
 
         <FollowFeature assetId={row.id} />
 
-        {/* Layer 3: Seal Call (1-sig MWA Memo v2 + 15m/1h/4h/24h + Range) */}
+        {/* Layer 3: Seal Call (1-sig MWA Memo v2 + 15m/1h/4h/24h + Auto Share to X) */}
         <CallFeatureTake
           assetId={row.id}
           atr={effectiveAtr}
@@ -395,14 +395,16 @@ function Detail({
           highRiskWarning={highRiskWarning}
           note={
             row.universe === 'rwa'
-              ? 'Paper thesis on devnet. The sealed price is the tokenized CoinGecko print, a proxy for the stock, not the official quote. No funds move.'
+              ? 'Paper call sealed on Solana Devnet. The sealed price is the tokenized CoinGecko print (proxy, not the official NYSE quote). No funds move.'
               : tapeSource === 'coingecko-spot'
-                ? 'Paper thesis on devnet. The sealed price is the CoinGecko spot print, a proxy. No funds move.'
-                : 'Paper thesis on devnet. The sealed price is the live CoinGecko price on this screen. No funds move.'
+                ? 'Paper call sealed on Solana Devnet. The sealed price is the CoinGecko spot print. No funds move.'
+                : 'Paper call sealed on Solana Devnet. The sealed price is the live CoinGecko price on this screen. No funds move.'
           }
           price={livePrice}
           rwa={row.universe === 'rwa'}
+          selectedTf={tf}
           ticker={row.ticker}
+          trajectoryPoints={candleCloses}
         />
 
         <ScreenerUiTradeJupiter mint={row.solanaMint ?? asset?.solanaMint} ticker={row.ticker} />

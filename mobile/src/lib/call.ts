@@ -41,6 +41,7 @@ export type StoredCall = {
   id: string
   address: string
   asset: string
+  ticker?: string
   side: CallSide
   price: number | null
   at: string
@@ -398,6 +399,7 @@ export function readStoredCall(value: unknown): StoredCall {
     id: record.id as string,
     address: record.address as string,
     asset: record.asset as string,
+    ticker: typeof record.ticker === 'string' && record.ticker ? record.ticker : undefined,
     side,
     price: readPrice(record.price),
     at: record.at as string,
@@ -413,6 +415,113 @@ export function readStoredCall(value: unknown): StoredCall {
     cluster: 'devnet',
     paper: true,
   }
+}
+
+/** Maps a chart timeframe (`15m`, `1h`, `4h`, `1d`, `1w`, `1M`) to the matching call horizon. */
+export function tfToHorizon(tf: string | null | undefined): CallHorizon {
+  if (tf === '15m' || tf === '1h' || tf === '4h') return tf
+  return '24h'
+}
+
+/** Builds a locally stored onchain call directly from confirmed Solana Devnet Memo terms (no social server). */
+export function createLocalCall(args: {
+  id: string
+  address: string
+  terms: CallTerms
+  ticker?: string
+  tx: string
+  memo: string
+  kind: CallKind
+}): StoredCall {
+  return {
+    id: args.id,
+    address: args.address,
+    asset: args.terms.asset,
+    ticker: args.ticker?.trim() ? args.ticker.trim().toUpperCase() : undefined,
+    side: args.terms.side,
+    price: args.terms.price,
+    at: args.terms.at,
+    expiresAt: args.terms.expiresAt,
+    tx: args.tx,
+    memo: args.memo,
+    kind: args.kind,
+    horizon: args.terms.horizon,
+    bandPct: args.terms.side === 'range' ? (args.terms.bandPct ?? DEFAULT_BAND_PCT) : null,
+    result: null,
+    resolvePrice: null,
+    resolveProxy: false,
+    cluster: 'devnet',
+    paper: true,
+  }
+}
+
+/** Evaluates a sealed call against the real CoinGecko price at or after expiry. */
+export function judgeCall(call: StoredCall, expiryPrice: number | null | undefined): CallResult | null {
+  if (!hasSealablePrice(call.price) || !hasSealablePrice(expiryPrice)) return null
+  if (call.side === 'long') {
+    return expiryPrice > call.price ? 'win' : expiryPrice < call.price ? 'loss' : 'flat'
+  }
+  if (call.side === 'short') {
+    return expiryPrice < call.price ? 'win' : expiryPrice > call.price ? 'loss' : 'flat'
+  }
+  if (call.side === 'range') {
+    const band = call.bandPct ?? DEFAULT_BAND_PCT
+    const move = Math.abs((expiryPrice - call.price) / call.price)
+    return move <= band ? 'win' : 'loss'
+  }
+  return 'flat'
+}
+
+/** True when an open call has reached or passed its expiry timestamp. */
+export function isCallExpired(call: StoredCall, atMs: number = Date.now()): boolean {
+  if (call.result != null) return false
+  const exp = Date.parse(call.expiresAt)
+  return Number.isFinite(exp) && exp <= atMs
+}
+
+/** Resolves an expired local call against a real CoinGecko price without mutating the input. */
+export function resolveLocalCall(
+  call: StoredCall,
+  currentPrice: number | null | undefined,
+  atMs: number = Date.now(),
+): StoredCall {
+  if (!isCallExpired(call, atMs) || !hasSealablePrice(currentPrice)) return call
+  const result = judgeCall(call, currentPrice)
+  if (!result) return call
+  return {
+    ...call,
+    result,
+    resolvePrice: currentPrice,
+    resolveProxy: call.kind === 'rwa',
+  }
+}
+
+/** Composes the X (Twitter) intent text for both open (just-sealed) and resolved onchain receipts. */
+export function buildXShareText(args: {
+  call: StoredCall
+  ticker?: string
+  markPrice?: number | null
+  explorerUrl: string
+}): string {
+  const { call, explorerUrl } = args
+  const displayTicker = (args.ticker || call.ticker || call.asset || 'ASSET').toUpperCase()
+  const stance =
+    call.side === 'long' ? 'LONG' : call.side === 'short' ? 'SHORT' : call.side === 'range' ? 'WAIT (RANGE)' : 'WAIT'
+  const band = call.side === 'range' && call.bandPct ? ` ${formatBandPct(call.bandPct)}` : ''
+  const outcome = call.result ? resultLabel(call.result).toUpperCase() : `SEALED ${call.horizon.toUpperCase()}`
+  const exitPrice = call.resolvePrice ?? args.markPrice ?? null
+  const priceLine =
+    exitPrice != null && hasSealablePrice(exitPrice) && exitPrice !== call.price
+      ? `Sealed ${shownPrice(call.price)} → ${shownPrice(exitPrice)}`
+      : `Sealed at ${shownPrice(call.price)} (${call.horizon})`
+  return [
+    `MacroStrategy · Onchain Proof`,
+    ``,
+    `$${displayTicker} · ${stance}${band} · ${outcome}`,
+    priceLine,
+    `Solana Devnet Memo: ${explorerUrl}`,
+    `Data by CoinGecko API · Paper call, not financial advice.`,
+  ].join('\n')
 }
 
 function readPrice(value: unknown): number | null {

@@ -21,10 +21,8 @@ type IconName = ComponentProps<typeof MaterialIcons>['name']
 
 const ICONS: Record<string, IconName> = {
   screener: 'candlestick-chart',
-  feed: 'verified',
   follows: 'star',
-  record: 'leaderboard',
-  settings: 'person',
+  feed: 'verified',
 }
 
 type TabRoute = BottomTabBarProps['state']['routes'][number]

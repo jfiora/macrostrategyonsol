@@ -9,6 +9,7 @@ import { captureRef } from 'react-native-view-shot'
 
 import { ellipsify } from '@/features/wallet/util/ellipsify'
 import {
+  buildXShareText,
   computeCallDelta,
   formatBandPct,
   resultLabel,
@@ -17,8 +18,7 @@ import {
   whenText,
   type StoredCall,
 } from '@/lib/call'
-import { EMPTY, signed } from '@/lib/format'
-import { evidenceLines } from '@/lib/track'
+import { signed } from '@/lib/format'
 import { explorerTx } from '@/lib/verify'
 import { colors, fonts, radii, shareCardThemes, type ShareCardThemeId } from '@/theme/theme'
 import { GradientBackdrop, MacroBrandLockup, RadialGlow } from './macro-brand-lockup'
@@ -103,7 +103,7 @@ export function ShareReceiptModal({
   const cardRef = useRef<View>(null)
 
   const theme = shareCardThemes[themeId]
-  const displayTicker = (ticker || call?.asset || 'ASSET').toUpperCase()
+  const displayTicker = (ticker || call?.ticker || call?.asset || 'ASSET').toUpperCase()
   const delta = useMemo(() => (call ? computeCallDelta(call, markPrice) : null), [call, markPrice])
   const isMiss = call?.result === 'loss'
   const isPositive = call?.result === 'win' ? true : isMiss ? false : delta != null ? delta >= 0 : true
@@ -114,12 +114,11 @@ export function ShareReceiptModal({
 
   if (!call) return null
 
-  const lines = evidenceLines(call)
   const txUrl = explorerTx(call.tx)
   const deltaColor = isPositive ? theme.pnlUp : theme.pnlDown
-  const outcomeLabel = call.result ? resultLabel(call.result).toUpperCase() : `OPEN ${call.horizon.toUpperCase()}`
+  const outcomeLabel = call.result ? resultLabel(call.result).toUpperCase() : `SEALED ${call.horizon.toUpperCase()}`
   const exitShown = shownPrice(call.resolvePrice ?? markPrice)
-  const deltaShown = delta != null ? signed(delta) : EMPTY
+  const deltaShown = delta != null ? signed(delta) : shownPrice(call.price)
   const stampColor = isMiss ? '#FF5266' : theme.accent
   const rangeMeta = call.side === 'range' && call.bandPct ? ` ${formatBandPct(call.bandPct)}` : ''
 
@@ -148,15 +147,12 @@ export function ShareReceiptModal({
 
   function handlePostOnX() {
     if (!call) return
-    const text = [
-      `MacroStrategy · Evidence Card`,
-      '',
-      `$${displayTicker} · ${sideLabel(call.side)}${rangeMeta} (${call.horizon}) · ${outcomeLabel} (${deltaShown})`,
-      `Sealed ${shownPrice(call.price)} → ${exitShown}`,
-      `Solana Devnet Memo: ${txUrl}`,
-      lines ? lines[5] : 'Data by CoinGecko API',
-      lines ? lines[6] : 'Not financial advice. Market data for informational verification only.',
-    ].join('\n')
+    const text = buildXShareText({
+      call,
+      ticker: displayTicker,
+      markPrice,
+      explorerUrl: txUrl,
+    })
     void Linking.openURL(`https://x.com/intent/tweet?text=${encodeURIComponent(text)}`)
   }
 
@@ -298,7 +294,7 @@ export function ShareReceiptModal({
                 style={({ pressed }) => [styles.primaryBtn, pressed ? styles.pressed : null]}
               >
                 <MaterialIcons color="#FFFFFF" name="ios-share" size={18} />
-                <Text style={styles.primaryBtnText}>{sharing ? 'Preparing PNG…' : 'Share Proof'}</Text>
+                <Text style={styles.primaryBtnText}>{sharing ? 'Preparing PNG…' : 'Share PNG'}</Text>
               </Pressable>
 
               <Pressable

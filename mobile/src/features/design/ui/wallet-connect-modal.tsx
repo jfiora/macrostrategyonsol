@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { useAppCluster } from '@/features/cluster/data-access/cluster-provider'
+import { useSkrDomain } from '@/features/seeker/use-skr-domain'
 import { useGetBalance } from '@/features/wallet/data-access/use-get-balance'
 import { DevnetFaucetButton } from '@/features/wallet/ui/devnet-faucet-button'
 import { ellipsify } from '@/features/wallet/util/ellipsify'
@@ -34,6 +35,8 @@ export function WalletConnectModal({ visible, onClose }: { visible: boolean; onC
   const wallet = useMobileWallet()
   const { cluster } = useAppCluster()
   const account = wallet.account
+  const address = account ? String(account.address) : ''
+  const skrDomain = useSkrDomain(address)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -94,7 +97,9 @@ export function WalletConnectModal({ visible, onClose }: { visible: boolean; onC
                 <View style={styles.accountTop}>
                   <View style={styles.statusRow}>
                     <View style={styles.greenDot} />
-                    <Text style={styles.accountHandle}>{ellipsify(String(account.address), 6)}</Text>
+                    <Text style={styles.accountHandle}>
+                      {skrDomain.data ? `${skrDomain.data} · ${ellipsify(address, 4)}` : ellipsify(address, 6)}
+                    </Text>
                   </View>
                   <Text style={styles.clusterLabel}>{cluster.id}</Text>
                 </View>

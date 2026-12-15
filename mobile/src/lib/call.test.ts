@@ -2,11 +2,15 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  buildXShareText,
   computeRangeBandPct,
+  createLocalCall,
   draftCall,
   fetchAddressCalls,
   fetchCall,
+  isCallExpired,
   isDevnetRpc,
+  judgeCall,
   memoForTerms,
   memoV2ForTerms,
   MIN_BAND_PCT,
@@ -14,12 +18,14 @@ import {
   readStoredCall,
   requestDevnetAirdrop,
   resolutionRuleText,
+  resolveLocalCall,
   resultLabel,
   shownPrice,
   sideLabel,
   signedPayload,
   submitCall,
   termsJson,
+  tfToHorizon,
   v2CallRequest,
   waitForConfirmation,
   whenText,
@@ -320,4 +326,68 @@ test('fetchAddressCalls reads range and horizon fields and requestDevnetAirdrop 
     () => requestDevnetAirdrop({ rpcUrl: 'https://api.mainnet-beta.solana.com', address: 'Wallet' }),
     /devnet only/i,
   )
+})
+
+test('createLocalCall, judgeCall, and resolveLocalCall evaluate expired calls client-side without social', () => {
+  assert.equal(tfToHorizon('15m'), '15m')
+  assert.equal(tfToHorizon('1h'), '1h')
+  assert.equal(tfToHorizon('4h'), '4h')
+  assert.equal(tfToHorizon('1d'), '24h')
+
+  const longTerms = draftCall({ asset: 'solana', side: 'long', price: 150, nowMs: at, horizon: '15m' })
+  assert.ok(longTerms)
+  const localLong = createLocalCall({
+    id: '11'.repeat(16),
+    address: 'Wallet111',
+    terms: longTerms,
+    ticker: 'sol',
+    tx: 'txSigLong',
+    memo: '247macro:v2:' + 'a'.repeat(64),
+    kind: 'crypto',
+  })
+  assert.equal(localLong.ticker, 'SOL')
+  assert.equal(isCallExpired(localLong, at + 5 * 60_000), false)
+  assert.equal(isCallExpired(localLong, at + 15 * 60_000), true)
+
+  assert.equal(judgeCall(localLong, 155), 'win')
+  assert.equal(judgeCall(localLong, 145), 'loss')
+  assert.equal(judgeCall(localLong, 150), 'flat')
+  assert.equal(judgeCall(localLong, null), null)
+
+  const resolvedLong = resolveLocalCall(localLong, 156, at + 16 * 60_000)
+  assert.equal(resolvedLong.result, 'win')
+  assert.equal(resolvedLong.resolvePrice, 156)
+  assert.equal(resolvedLong.resolveProxy, false)
+
+  const rangeTerms = draftCall({
+    asset: 'nvidia-2',
+    side: 'range',
+    price: 100,
+    nowMs: at,
+    horizon: '1h',
+    bandPct: 0.01,
+  })
+  assert.ok(rangeTerms)
+  const localRange = createLocalCall({
+    id: '22'.repeat(16),
+    address: 'Wallet111',
+    terms: rangeTerms,
+    ticker: 'NVDA',
+    tx: 'txSigRange',
+    memo: '247macro:v2:' + 'b'.repeat(64),
+    kind: 'rwa',
+  })
+  assert.equal(judgeCall(localRange, 100.8), 'win')
+  assert.equal(judgeCall(localRange, 102.5), 'loss')
+  const resolvedRwa = resolveLocalCall(localRange, 100.5, at + 61 * 60_000)
+  assert.equal(resolvedRwa.result, 'win')
+  assert.equal(resolvedRwa.resolveProxy, true)
+
+  const tweet = buildXShareText({
+    call: localLong,
+    explorerUrl: 'https://explorer.solana.com/tx/txSigLong?cluster=devnet',
+  })
+  assert.match(tweet, /\$SOL · LONG · SEALED 15M/)
+  assert.match(tweet, /Data by CoinGecko API/)
+  assert.match(tweet, /explorer\.solana\.com\/tx\/txSigLong\?cluster=devnet/)
 })
