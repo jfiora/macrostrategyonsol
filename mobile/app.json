@@ -9,6 +9,7 @@
       },
       "blockedPermissions": ["android.permission.SYSTEM_ALERT_WINDOW"],
       "package": "com.jfiora.macrostrategy",
+      "versionCode": 1,
       "predictiveBackGestureEnabled": false
     },
     "experiments": {
@@ -59,6 +60,7 @@
     ],
     "scheme": "macrostrategy",
     "slug": "macrostrategy",
+    "version": "1.0.0",
     "userInterfaceStyle": "light",
     "web": {
       "favicon": "./assets/images/favicon.png",
