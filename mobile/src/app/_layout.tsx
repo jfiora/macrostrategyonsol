@@ -40,10 +40,12 @@ function AppTabs() {
       }}
       tabBar={(props) => <ShellUiTabBar {...props} />}
     >
+      <Tabs.Screen name="index" options={{ href: null }} />
       <Tabs.Screen name="screener" options={{ title: 'Tape' }} />
       <Tabs.Screen name="follows" options={{ title: 'Brief' }} />
       <Tabs.Screen name="feed" options={{ title: 'Calls' }} />
       <Tabs.Screen name="settings" options={{ href: null, title: 'Wallet' }} />
+      <Tabs.Screen name="+not-found" options={{ href: null }} />
     </Tabs>
   )
 }
