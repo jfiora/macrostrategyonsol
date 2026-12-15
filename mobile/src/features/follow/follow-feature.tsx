@@ -25,7 +25,7 @@ export function FollowFeature({ assetId }: { assetId: string }) {
   const version = useSyncExternalStore(subscribeFollows, followSnapshot, followSnapshot)
   const following = version >= 0 ? readFollowed(address, assetId) || readFollowed(DEVICE_FOLLOWS, assetId) : false
 
-  const { busyAsset, error, pushStatus, toggleFollow } = useFollowSync()
+  const { busyAsset, error, toggleFollow } = useFollowSync()
   const busy = busyAsset === assetId
 
   return (
@@ -34,11 +34,9 @@ export function FollowFeature({ assetId }: { assetId: string }) {
         <View style={styles.textCol}>
           <Text style={styles.title}>{following ? 'Pinned to Brief' : 'Pin to Brief'}</Text>
           <Text style={styles.body}>
-            {account
-              ? pushStatus === 'synced'
-                ? 'Synced with your wallet. Alerts fire when this asset leaves WAIT or a thesis resolves.'
-                : 'Adds this asset to Brief and syncs alerts with your connected wallet.'
-              : 'Adds this asset to your Brief swipe deck. Connect a wallet to sync server push alerts.'}
+            {following
+              ? 'Pinned to your Brief swipe deck for instant multi-timeframe reads and 1-tap calls.'
+              : 'Pin this asset to your Brief swipe deck to track levels and seal calls faster.'}
           </Text>
         </View>
         <Pressable

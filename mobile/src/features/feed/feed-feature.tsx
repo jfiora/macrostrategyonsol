@@ -1,26 +1,39 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons'
-import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueries } from '@tanstack/react-query'
 import { useRouter } from 'expo-router'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import * as Haptics from 'expo-haptics'
 import { useMobileWallet } from '@wallet-ui/react-native-kit'
 
-import { listSavedCalls } from '@/features/call/data-access/social-client'
+import {
+  listAllLocalCalls,
+  listLocalCalls,
+  localCallsSnapshot,
+  resolveExpiredLocalCalls,
+  subscribeLocalCalls,
+} from '@/features/call/data-access/local-calls-store'
 import { ChairmanFlame } from '@/features/design/ui/chairman-flame'
-import { CyberDotsBackdrop, DaylightCard, SheenSweep, WaxSealBadge } from '@/features/design/ui/macro-brand-lockup'
+import {
+  CyberDotsBackdrop,
+  DaylightCard,
+  PhantomMark,
+  SheenSweep,
+  WaxSealBadge,
+} from '@/features/design/ui/macro-brand-lockup'
 import { ReceiptDetailModal } from '@/features/design/ui/receipt-detail-modal'
 import { ShareReceiptModal } from '@/features/design/ui/share-receipt-modal'
+import { WalletConnectModal } from '@/features/design/ui/wallet-connect-modal'
 import { errorText, fetchJson, useScreener } from '@/features/screener/data-access/api-client'
 import { ScreenerUiAttribution } from '@/features/screener/ui/screener-ui-attribution'
 import { ScreenerUiBadge } from '@/features/screener/ui/screener-ui-badge'
 import { ScreenerUiError, ScreenerUiLoading } from '@/features/screener/ui/screener-ui-state'
+import { useSkrDomain } from '@/features/seeker/use-skr-domain'
 import { ellipsify } from '@/features/wallet/util/ellipsify'
 import {
+  buildXShareText,
   computeCallDelta,
-  fetchAddressCalls,
-  fetchCall,
   formatBandPct,
   resultLabel,
   shownPrice,
@@ -28,72 +41,67 @@ import {
   whenText,
   type StoredCall,
 } from '@/lib/call'
-import { SOCIAL_BASE_URL } from '@/lib/config'
 import { applyFeedFilters, moodLabel, newsTargets, opportunityRows } from '@/lib/digest'
 import { EMPTY, signed } from '@/lib/format'
 import { moveOf, priceText } from '@/lib/screener'
-import { fetchFeed } from '@/lib/track'
 import { briefRows, buildVerdict } from '@/lib/verdict'
-import { colors, fonts, radii } from '@/theme/theme'
+import { explorerTx } from '@/lib/verify'
+import { brand, colors, fonts, radii } from '@/theme/theme'
 
 /**
- * Calls (Sealed Ledger & Live Feed) Screen adapted from CallsView.tsx:
- * Sticky header with Chairman Flame (stamp), Open vs Resolved pill switcher,
- * user's open onchain calls, active opportunity setups, featured resolved Form 8-K receipt,
- * CoinGecko headlines, and ReceiptDetailModal / ShareReceiptModal studio triggers.
+ * Calls (Onchain Receipts & Live Setups) Screen:
+ * 100% serverless/local MMKV ledger for Solana Devnet Memo calls (no social backend or leaderboard).
+ * Auto-resolves expired calls against live CoinGecko prices and provides 1-tap Share PNG & Post on X.
  */
 export function FeedFeature() {
   const insets = useSafeAreaInsets()
   const router = useRouter()
-  const client = useQueryClient()
   const wallet = useMobileWallet()
   const account = wallet.account
   const address = account ? String(account.address) : ''
+  const skrDomain = useSkrDomain(address)
 
-  const [activeTab, setActiveTab] = useState<'open' | 'resolved'>('open')
+  const [activeTab, setActiveTab] = useState<'calls' | 'setups'>('calls')
   const [pulling, setPulling] = useState(false)
   const [inspectCall, setInspectCall] = useState<StoredCall | null>(null)
   const [shareCall, setShareCall] = useState<StoredCall | null>(null)
+  const [showWalletModal, setShowWalletModal] = useState(false)
 
   const screener = useScreener('all')
-  const socialEnabled = SOCIAL_BASE_URL != null
-
-  const feedQuery = useQuery({
-    queryKey: ['social-feed', SOCIAL_BASE_URL],
-    enabled: socialEnabled,
-    queryFn: () => fetchFeed(SOCIAL_BASE_URL as string),
-  })
-
-  const addressCallsQuery = useQuery({
-    queryKey: ['social-address-calls', SOCIAL_BASE_URL, address],
-    enabled: socialEnabled && Boolean(address),
-    queryFn: () => fetchAddressCalls(SOCIAL_BASE_URL as string, address, 'all'),
-  })
-
-  const savedEntries = useMemo(() => (address ? listSavedCalls(address) : []), [address])
-  const myCallsQueries = useQueries({
-    queries: savedEntries
-      .filter((entry) => !(addressCallsQuery.data ?? []).some((c) => c.id === entry.id))
-      .map((entry) => ({
-        queryKey: ['social-call', SOCIAL_BASE_URL, entry.id],
-        enabled: socialEnabled,
-        queryFn: () => fetchCall(SOCIAL_BASE_URL as string, entry.id),
-      })),
-  })
-
-  const myCalls = useMemo(() => {
-    const byId = new Map<string, StoredCall>()
-    for (const c of addressCallsQuery.data ?? []) byId.set(c.id, c)
-    for (const q of myCallsQueries) {
-      if (q.data) byId.set(q.data.id, q.data)
-    }
-    return [...byId.values()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-  }, [addressCallsQuery.data, myCallsQueries])
-  const myOpenCalls = useMemo(() => myCalls.filter((c) => c.result == null), [myCalls])
-  const resolvedCalls = useMemo(() => feedQuery.data ?? [], [feedQuery.data])
-  const featuredResolved = resolvedCalls[0] ?? null
+  const callsVersion = useSyncExternalStore(subscribeLocalCalls, localCallsSnapshot, localCallsSnapshot)
 
   const rows = useMemo(() => applyFeedFilters(screener.data?.rows ?? [], 'all', 'all'), [screener.data])
+
+  const priceByAsset = useMemo(() => {
+    const map = new Map<string, number>()
+    for (const r of rows) {
+      if (r.price != null) map.set(r.id, r.price)
+    }
+    return map
+  }, [rows])
+
+  const tickerByAsset = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const r of rows) {
+      map.set(r.id, r.ticker)
+    }
+    return map
+  }, [rows])
+
+  // Auto-resolve expired calls whenever live CoinGecko prices refresh.
+  useEffect(() => {
+    if (priceByAsset.size === 0) return
+    resolveExpiredLocalCalls(address, priceByAsset)
+  }, [address, priceByAsset])
+
+  const myCalls = useMemo(() => {
+    if (callsVersion < 0) return []
+    return address ? listLocalCalls(address) : listAllLocalCalls()
+  }, [address, callsVersion])
+
+  const openCalls = useMemo(() => myCalls.filter((c) => c.result == null), [myCalls])
+  const resolvedCalls = useMemo(() => myCalls.filter((c) => c.result != null), [myCalls])
+
   const alerts = useMemo(
     () => [...opportunityRows(rows)].sort((a, b) => (a.universe === 'rwa' ? 0 : 1) - (b.universe === 'rwa' ? 0 : 1)),
     [rows],
@@ -114,26 +122,30 @@ export function FeedFeature() {
     })),
   })
 
-  const priceByAsset = useMemo(() => {
-    const map = new Map<string, number>()
-    for (const r of rows) {
-      if (r.price != null) map.set(r.id, r.price)
-    }
-    return map
-  }, [rows])
-
   const onPull = () => {
     setPulling(true)
-    void Promise.all([
-      screener.refetch(),
-      client.invalidateQueries({ queryKey: ['social-feed'] }),
-      client.invalidateQueries({ queryKey: ['social-address-calls'] }),
-      client.invalidateQueries({ queryKey: ['social-call'] }),
-    ]).finally(() => {
+    void screener.refetch().finally(() => {
       setPulling(false)
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)
     })
   }
+
+  function displayTickerFor(call: StoredCall): string {
+    return (call.ticker || tickerByAsset.get(call.asset) || call.asset).toUpperCase()
+  }
+
+  function handleQuickPostX(call: StoredCall) {
+    const mark = priceByAsset.get(call.asset) ?? null
+    const text = buildXShareText({
+      call,
+      ticker: displayTickerFor(call),
+      markPrice: mark,
+      explorerUrl: explorerTx(call.tx),
+    })
+    void Linking.openURL(`https://x.com/intent/tweet?text=${encodeURIComponent(text)}`)
+  }
+
+  const walletLabel = account ? (skrDomain.data ? skrDomain.data : ellipsify(address, 3)) : 'Connect'
 
   return (
     <View style={styles.screen}>
@@ -145,13 +157,21 @@ export function FeedFeature() {
           <View style={styles.headerLeft}>
             <ChairmanFlame size="md" variant="stamp" />
             <View>
-              <Text style={styles.headerTitle}>Theses</Text>
-              <Text style={styles.headerSub}>{resolvedCalls.length} resolved · Paper Audit</Text>
+              <Text style={styles.headerTitle}>Calls</Text>
+              <Text style={styles.headerSub}>
+                {openCalls.length} open · {resolvedCalls.length} resolved · Devnet
+              </Text>
             </View>
           </View>
-          <View style={styles.handlePill}>
-            <Text style={styles.handleText}>{address ? ellipsify(address, 4) : 'Paper Desk'}</Text>
-          </View>
+          <Pressable
+            onPress={() => setShowWalletModal(true)}
+            style={[styles.walletPill, account ? styles.walletPillConnected : styles.walletPillIdle]}
+          >
+            <PhantomMark size={16} />
+            <Text numberOfLines={1} style={[styles.walletPillText, { color: account ? brand.phantomPurple : '#FFFFFF' }]}>
+              {walletLabel}
+            </Text>
+          </Pressable>
         </View>
       </View>
 
@@ -167,12 +187,12 @@ export function FeedFeature() {
         }
         showsVerticalScrollIndicator={false}
       >
-        {/* Segmented Open vs Resolved Switcher */}
+        {/* Segmented My Calls vs Live Setups Switcher */}
         <View accessibilityRole="tablist" style={styles.tabTrack}>
           {(
             [
-              { id: 'open', label: `Open & Setups (${myOpenCalls.length})` },
-              { id: 'resolved', label: `Resolved (${resolvedCalls.length})` },
+              { id: 'calls', label: `My Calls (${myCalls.length})` },
+              { id: 'setups', label: `Live Setups (${alerts.length})` },
             ] as const
           ).map((tab) => {
             const active = activeTab === tab.id
@@ -188,139 +208,199 @@ export function FeedFeature() {
           })}
         </View>
 
-        {activeTab === 'open' ? (
+        {activeTab === 'calls' ? (
           <View style={styles.stack}>
-            {/* User's Open Calls */}
-            {myOpenCalls.map((call) => {
-              const mark = priceByAsset.get(call.asset) ?? null
-              const pnl = computeCallDelta(call, mark)
-              const bandMeta = call.side === 'range' && call.bandPct ? ` ${formatBandPct(call.bandPct)}` : ''
-              return (
-                <DaylightCard crimsonBorder key={call.id} style={styles.openCard}>
-                  <View style={styles.openTop}>
-                    <View style={styles.liveRow}>
-                      <View style={styles.liveDot} />
-                      <Text style={styles.openTitle}>
-                        ${call.asset.toUpperCase()} · {sideLabel(call.side)}
-                        {bandMeta}
-                      </Text>
-                    </View>
-                    <Text style={styles.openExpiry}>
-                      {call.horizon.toUpperCase()} · {whenText(call.expiresAt)}
-                    </Text>
-                  </View>
+            {/* Open Onchain Calls */}
+            {openCalls.length > 0 ? (
+              <View style={styles.stack}>
+                <View style={styles.sectionHead}>
+                  <Text style={styles.sectionTitle}>Open Onchain Calls</Text>
+                  <Text style={styles.sectionHint}>LIVE COINGECKO MARK</Text>
+                </View>
 
-                  <View style={styles.pnlRow}>
-                    <View>
-                      <Text style={styles.pnlKicker}>LIVE MARK PNL</Text>
-                      <Text
-                        style={[
-                          styles.pnlBig,
-                          {
-                            color: pnl == null ? colors.onSurfaceVariant : pnl >= 0 ? colors.success : colors.primary,
-                          },
-                        ]}
-                      >
-                        {pnl != null ? signed(pnl) : EMPTY}
-                      </Text>
-                    </View>
-                    <View style={styles.markCol}>
-                      <Text style={styles.markLine}>Sealed {shownPrice(call.price)}</Text>
-                      <Text style={styles.markLine}>Mark {shownPrice(mark)}</Text>
-                    </View>
-                  </View>
+                {openCalls.map((call) => {
+                  const mark = priceByAsset.get(call.asset) ?? null
+                  const pnl = computeCallDelta(call, mark)
+                  const bandMeta = call.side === 'range' && call.bandPct ? ` ${formatBandPct(call.bandPct)}` : ''
+                  const ticker = displayTickerFor(call)
+                  return (
+                    <DaylightCard crimsonBorder key={call.id} style={styles.openCard}>
+                      <View style={styles.openTop}>
+                        <View style={styles.liveRow}>
+                          <View style={styles.liveDot} />
+                          <Text style={styles.openTitle}>
+                            ${ticker} · {sideLabel(call.side)}
+                            {bandMeta}
+                          </Text>
+                        </View>
+                        <WaxSealBadge label={`OPEN ${call.horizon.toUpperCase()}`} tone="crimson" />
+                      </View>
 
-                  <View style={styles.cardFooter}>
-                    <Pressable onPress={() => setInspectCall(call)}>
-                      <Text style={styles.memoLink}>Memo {ellipsify(call.tx, 4)} ↗</Text>
-                    </Pressable>
-                    <Pressable onPress={() => setShareCall(call)} style={styles.shareIconBtn}>
-                      <MaterialIcons color={colors.primary} name="ios-share" size={16} />
-                    </Pressable>
-                  </View>
-                </DaylightCard>
-              )
-            })}
+                      <View style={styles.pnlRow}>
+                        <View>
+                          <Text style={styles.pnlKicker}>LIVE MARK PNL</Text>
+                          <Text
+                            style={[
+                              styles.pnlBig,
+                              {
+                                color:
+                                  pnl == null ? colors.onSurfaceVariant : pnl >= 0 ? colors.success : colors.primary,
+                              },
+                            ]}
+                          >
+                            {pnl != null ? signed(pnl) : EMPTY}
+                          </Text>
+                        </View>
+                        <View style={styles.markCol}>
+                          <Text style={styles.markLine}>Sealed {shownPrice(call.price)}</Text>
+                          <Text style={styles.markLine}>Mark {shownPrice(mark)}</Text>
+                          <Text style={styles.markLine}>Expires {whenText(call.expiresAt)}</Text>
+                        </View>
+                      </View>
 
-            {myOpenCalls.length === 0 ? (
-              <DaylightCard style={styles.emptyCard}>
-                <Text style={styles.emptyTitle}>No open theses sealed yet</Text>
-                <Text style={styles.emptySub}>
-                  Tap any asset on Tape or below to seal a 15m–24h paper thesis on Solana Devnet.
-                </Text>
-              </DaylightCard>
+                      <View style={styles.featuredActions}>
+                        <Pressable onPress={() => setShareCall(call)} style={styles.primaryCta}>
+                          <MaterialIcons color="#FFFFFF" name="ios-share" size={16} />
+                          <Text style={styles.primaryCtaText}>Share Card</Text>
+                        </Pressable>
+                        <Pressable onPress={() => handleQuickPostX(call)} style={styles.secondaryCta}>
+                          <Text style={styles.secondaryCtaText}>Post on X ↗</Text>
+                        </Pressable>
+                      </View>
+
+                      <View style={styles.cardFooter}>
+                        <Pressable onPress={() => setInspectCall(call)}>
+                          <Text style={styles.memoLink}>Memo {ellipsify(call.tx, 5)} · Inspect ↗</Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => router.push({ pathname: '/screener/[id]', params: { id: call.asset } })}
+                        >
+                          <Text style={styles.openEvidenceLink}>Evidence →</Text>
+                        </Pressable>
+                      </View>
+                    </DaylightCard>
+                  )
+                })}
+              </View>
             ) : null}
 
-            {/* Featured Resolved Receipt */}
-            {featuredResolved ? (
-              <DaylightCard crimsonBorder style={styles.featuredCard}>
+            {/* Resolved Onchain Calls */}
+            {resolvedCalls.length > 0 ? (
+              <View style={styles.stack}>
+                <View style={styles.sectionHead}>
+                  <Text style={styles.sectionTitle}>Resolved Receipts</Text>
+                  <Text style={styles.sectionHint}>COINGECKO REFEREE</Text>
+                </View>
+
+                {resolvedCalls.map((call) => {
+                  const ticker = displayTickerFor(call)
+                  const delta = computeCallDelta(call, null)
+                  return (
+                    <DaylightCard crimsonBorder key={call.id} style={styles.featuredCard}>
+                      <SheenSweep />
+                      <View style={styles.featuredTop}>
+                        <View style={styles.featuredLeft}>
+                          <Text style={styles.featuredHandle}>
+                            {ellipsify(call.address, 4)} · {call.horizon.toUpperCase()}
+                          </Text>
+                          <Text style={styles.featuredAsset}>
+                            ${ticker} · {sideLabel(call.side)}
+                          </Text>
+                        </View>
+                        <WaxSealBadge
+                          label={resultLabel(call.result).toUpperCase()}
+                          tone={call.result === 'loss' ? 'miss' : call.result === 'flat' ? 'flat' : 'success'}
+                        />
+                      </View>
+
+                      <View style={styles.receiptGrid}>
+                        <View style={styles.gridCol}>
+                          <Text style={styles.gridLabel}>SEALED</Text>
+                          <Text style={styles.gridVal}>{shownPrice(call.price)}</Text>
+                        </View>
+                        <View style={styles.gridCol}>
+                          <Text style={styles.gridLabel}>EXPIRY</Text>
+                          <Text style={styles.gridVal}>{shownPrice(call.resolvePrice)}</Text>
+                        </View>
+                        <View style={[styles.gridCol, styles.alignEnd]}>
+                          <Text style={styles.gridLabel}>DELTA</Text>
+                          <Text
+                            style={[
+                              styles.gridVal,
+                              {
+                                color:
+                                  delta == null
+                                    ? colors.onSurfaceVariant
+                                    : delta >= 0
+                                      ? colors.success
+                                      : colors.primary,
+                              },
+                            ]}
+                          >
+                            {delta != null ? signed(delta) : EMPTY}
+                          </Text>
+                        </View>
+                      </View>
+
+                      <View style={styles.featuredActions}>
+                        <Pressable onPress={() => setShareCall(call)} style={styles.primaryCta}>
+                          <MaterialIcons color="#FFFFFF" name="ios-share" size={16} />
+                          <Text style={styles.primaryCtaText}>Share Card</Text>
+                        </Pressable>
+                        <Pressable onPress={() => handleQuickPostX(call)} style={styles.secondaryCta}>
+                          <Text style={styles.secondaryCtaText}>Post on X ↗</Text>
+                        </Pressable>
+                      </View>
+
+                      <Pressable onPress={() => setInspectCall(call)}>
+                        <Text style={styles.memoLink}>Memo {ellipsify(call.tx, 5)} · Verify on Explorer ↗</Text>
+                      </Pressable>
+                    </DaylightCard>
+                  )
+                })}
+              </View>
+            ) : null}
+
+            {/* Empty State */}
+            {myCalls.length === 0 ? (
+              <DaylightCard crimsonBorder style={styles.emptyCard}>
                 <SheenSweep />
-                <View style={styles.featuredTop}>
-                  <View style={styles.featuredLeft}>
-                    <Text style={styles.featuredHandle}>{ellipsify(featuredResolved.address, 4)} · Verified</Text>
-                    <Text style={styles.featuredAsset}>
-                      ${featuredResolved.asset.toUpperCase()} · {sideLabel(featuredResolved.side)}
-                    </Text>
-                  </View>
-                  <WaxSealBadge
-                    label={resultLabel(featuredResolved.result).toUpperCase()}
-                    tone={
-                      featuredResolved.result === 'loss'
-                        ? 'miss'
-                        : featuredResolved.result === 'flat'
-                          ? 'flat'
-                          : 'success'
-                    }
-                  />
-                </View>
-
-                <View style={styles.receiptGrid}>
-                  <View style={styles.gridCol}>
-                    <Text style={styles.gridLabel}>SEALED</Text>
-                    <Text style={styles.gridVal}>{shownPrice(featuredResolved.price)}</Text>
-                  </View>
-                  <View style={styles.gridCol}>
-                    <Text style={styles.gridLabel}>EXPIRY</Text>
-                    <Text style={styles.gridVal}>{shownPrice(featuredResolved.resolvePrice)}</Text>
-                  </View>
-                  <View style={[styles.gridCol, styles.alignEnd]}>
-                    <Text style={styles.gridLabel}>RESULT</Text>
-                    <Text
-                      style={[
-                        styles.gridVal,
-                        { color: featuredResolved.result === 'win' ? colors.success : colors.primary },
-                      ]}
-                    >
-                      {resultLabel(featuredResolved.result).toUpperCase()}
-                    </Text>
-                  </View>
-                </View>
-
+                <Text style={styles.emptyTitle}>No sealed calls yet</Text>
+                <Text style={styles.emptySub}>
+                  Pick any tokenized stock or Solana token on Tape or Brief, choose Long, Short, or Wait on any
+                  timeframe, seal the Memo on Solana Devnet, and share your card directly to X.
+                </Text>
                 <View style={styles.featuredActions}>
-                  <Pressable onPress={() => setShareCall(featuredResolved)} style={styles.primaryCta}>
-                    <MaterialIcons color="#FFFFFF" name="ios-share" size={17} />
-                    <Text style={styles.primaryCtaText}>Share Proof</Text>
+                  <Pressable onPress={() => router.push('/screener')} style={styles.primaryCta}>
+                    <MaterialIcons color="#FFFFFF" name="candlestick-chart" size={16} />
+                    <Text style={styles.primaryCtaText}>Explore Tape</Text>
                   </Pressable>
-                  <Pressable
-                    onPress={() => router.push({ pathname: '/screener/[id]', params: { id: featuredResolved.asset } })}
-                    style={styles.secondaryCta}
-                  >
-                    <Text style={styles.secondaryCtaText}>Open Evidence</Text>
+                  <Pressable onPress={() => setShowWalletModal(true)} style={styles.secondaryCta}>
+                    <Text style={styles.secondaryCtaText}>{account ? 'Wallet & Faucet' : 'Connect Wallet'}</Text>
                   </Pressable>
                 </View>
               </DaylightCard>
             ) : null}
-
-            {/* Opportunity Alerts from Live Screener */}
+          </View>
+        ) : (
+          /* Live Operational Setups & CoinGecko News Wire */
+          <View style={styles.stack}>
             <View style={styles.sectionHead}>
-              <Text style={styles.sectionTitle}>Opportunity Alerts</Text>
-              <Text style={styles.sectionHint}>TAP FOR EVIDENCE</Text>
+              <Text style={styles.sectionTitle}>Active Engine Signals</Text>
+              <Text style={styles.sectionHint}>TAP TO INSPECT & SEAL</Text>
             </View>
 
             {screener.isPending && !screener.data ? (
               <ScreenerUiLoading label="Loading live setups…" />
             ) : screener.isError && !screener.data ? (
               <ScreenerUiError message={errorText(screener.error)} onRetry={() => void screener.refetch()} />
+            ) : alerts.length === 0 ? (
+              <DaylightCard style={styles.emptyCard}>
+                <Text style={styles.emptyTitle}>No directional setups right now</Text>
+                <Text style={styles.emptySub}>
+                  The engine holds Wait when structure or liquidity guardrails are active. Inspect any ticker on Tape.
+                </Text>
+              </DaylightCard>
             ) : (
               alerts.map((row) => {
                 const verdict = buildVerdict(row)
@@ -409,71 +489,20 @@ export function FeedFeature() {
               </View>
             ) : null}
           </View>
-        ) : (
-          /* Resolved History Tab */
-          <View style={styles.stack}>
-            {!socialEnabled ? (
-              <DaylightCard style={styles.emptyCard}>
-                <Text style={styles.emptyTitle}>Social service not configured</Text>
-                <Text style={styles.emptySub}>Set EXPO_PUBLIC_SOCIAL_URL to view sealed Devnet calls.</Text>
-              </DaylightCard>
-            ) : feedQuery.isPending ? (
-              <ScreenerUiLoading label="Loading sealed calls…" />
-            ) : resolvedCalls.length === 0 ? (
-              <DaylightCard style={styles.emptyCard}>
-                <Text style={styles.emptyTitle}>No resolved calls yet</Text>
-                <Text style={styles.emptySub}>Resolved paper theses appear here automatically.</Text>
-              </DaylightCard>
-            ) : (
-              resolvedCalls.map((call) => {
-                const isWin = call.result === 'win'
-                const pnl = computeCallDelta(call, null)
-                return (
-                  <DaylightCard key={call.id} style={styles.historyRow}>
-                    <Pressable onPress={() => setInspectCall(call)} style={styles.historyLeft}>
-                      <Text style={styles.historyTitle}>
-                        ${call.asset.toUpperCase()} · {sideLabel(call.side)}
-                      </Text>
-                      <Text style={styles.historyMeta}>
-                        {whenText(call.at)} · Memo {ellipsify(call.tx, 4)}
-                      </Text>
-                    </Pressable>
-                    <View style={styles.historyRight}>
-                      <View style={styles.alignEnd}>
-                        <Text style={[styles.historyOutcome, { color: isWin ? colors.success : colors.primary }]}>
-                          {resultLabel(call.result).toUpperCase()}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.historyPnl,
-                            { color: pnl != null && pnl >= 0 ? colors.success : colors.primary },
-                          ]}
-                        >
-                          {pnl != null ? signed(pnl) : EMPTY}
-                        </Text>
-                      </View>
-                      <Pressable onPress={() => setShareCall(call)} style={styles.shareCircle}>
-                        <MaterialIcons color={colors.primary} name="ios-share" size={16} />
-                      </Pressable>
-                    </View>
-                  </DaylightCard>
-                )
-              })
-            )}
-          </View>
         )}
 
-        {screener.data ? (
-          <ScreenerUiAttribution fetchedAt={screener.data.fetchedAt} updatedAt={screener.dataUpdatedAt} />
-        ) : null}
+        <ScreenerUiAttribution fetchedAt={screener.data?.fetchedAt} updatedAt={screener.dataUpdatedAt} />
       </ScrollView>
+
+      <WalletConnectModal onClose={() => setShowWalletModal(false)} visible={showWalletModal} />
 
       <ReceiptDetailModal
         call={inspectCall}
         markPrice={inspectCall ? (priceByAsset.get(inspectCall.asset) ?? null) : null}
         onClose={() => setInspectCall(null)}
         onOpenEvidence={(assetId) => router.push({ pathname: '/screener/[id]', params: { id: assetId } })}
-        onShareCard={(c) => setShareCall(c)}
+        onShareCard={(call) => setShareCall(call)}
+        ticker={inspectCall ? displayTickerFor(inspectCall) : undefined}
         visible={inspectCall != null}
       />
 
@@ -482,6 +511,7 @@ export function FeedFeature() {
         markPrice={shareCall ? (priceByAsset.get(shareCall.asset) ?? null) : null}
         onClose={() => setShareCall(null)}
         onOpenEvidence={(assetId) => router.push({ pathname: '/screener/[id]', params: { id: assetId } })}
+        ticker={shareCall ? displayTickerFor(shareCall) : undefined}
         visible={shareCall != null}
       />
     </View>
@@ -490,14 +520,19 @@ export function FeedFeature() {
 
 const styles = StyleSheet.create({
   alertCard: { gap: 6 },
-  alertLeft: { flex: 1, flexDirection: 'row', gap: 8, alignItems: 'baseline' },
-  alertMid: { alignItems: 'baseline', flexDirection: 'row', gap: 10 },
-  alertMove: { fontFamily: fonts.mono, fontSize: 11.5, fontVariant: ['tabular-nums'] },
-  alertName: { color: colors.onSurfaceVariant, flex: 1, fontFamily: fonts.body, fontSize: 12 },
-  alertPrice: { color: colors.onSurface, fontFamily: fonts.monoBold, fontSize: 18, fontVariant: ['tabular-nums'] },
-  alertTicker: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 17 },
-  alertTop: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  alertWatch: { color: colors.onSurfaceVariant, fontFamily: fonts.body, fontSize: 12.5, lineHeight: 18 },
+  alertLeft: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: 8 },
+  alertMid: { alignItems: 'baseline', flexDirection: 'row', justifyContent: 'space-between' },
+  alertMove: { fontFamily: fonts.monoBold, fontSize: 12, fontVariant: ['tabular-nums'] },
+  alertName: { color: colors.onSurfaceVariant, flex: 1, fontFamily: fonts.body, fontSize: 12.5 },
+  alertPrice: {
+    color: colors.onSurface,
+    fontFamily: fonts.monoBold,
+    fontSize: 14,
+    fontVariant: ['tabular-nums'],
+  },
+  alertTicker: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 16 },
+  alertTop: { alignItems: 'center', flexDirection: 'row', gap: 8, justifyContent: 'space-between' },
+  alertWatch: { color: colors.onSurfaceVariant, fontFamily: fonts.body, fontSize: 12.5, lineHeight: 17 },
   alignEnd: { alignItems: 'flex-end' },
   cardFooter: {
     alignItems: 'center',
@@ -505,140 +540,114 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     flexDirection: 'row',
     justifyContent: 'space-between',
-    paddingTop: 10,
+    paddingTop: 8,
   },
-  emptyCard: { alignItems: 'center', gap: 4, paddingVertical: 22 },
-  emptySub: { color: colors.onSurfaceVariant, fontFamily: fonts.body, fontSize: 12.5, textAlign: 'center' },
-  emptyTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 15.5 },
-  featuredActions: {
-    borderTopColor: colors.hairline,
-    borderTopWidth: 1,
-    flexDirection: 'row',
-    gap: 10,
-    paddingTop: 12,
-  },
-  featuredAsset: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 20, marginTop: 2 },
+  emptyCard: { gap: 10 },
+  emptySub: { color: colors.onSurfaceVariant, fontFamily: fonts.body, fontSize: 13, lineHeight: 19 },
+  emptyTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 16 },
+  featuredActions: { flexDirection: 'row', gap: 8 },
+  featuredAsset: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 19, marginTop: 2 },
   featuredCard: { gap: 12, overflow: 'hidden' },
   featuredHandle: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 11 },
   featuredLeft: { flex: 1 },
-  featuredTop: { alignItems: 'center', flexDirection: 'row', gap: 10, justifyContent: 'space-between' },
+  featuredTop: { alignItems: 'center', flexDirection: 'row', gap: 8, justifyContent: 'space-between' },
   gridCol: { flex: 1, gap: 2 },
   gridLabel: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 9.5 },
-  gridVal: { color: colors.onSurface, fontFamily: fonts.monoBold, fontSize: 13.5, fontVariant: ['tabular-nums'] },
-  handlePill: {
-    backgroundColor: colors.surfaceContainerLowest,
-    borderColor: colors.hairline,
-    borderRadius: radii.full,
-    borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-  },
-  handleText: { color: colors.onSurface, fontFamily: fonts.mono, fontSize: 11 },
+  gridVal: { color: colors.onSurface, fontFamily: fonts.monoBold, fontSize: 12.5, fontVariant: ['tabular-nums'] },
   headerLeft: { alignItems: 'center', flexDirection: 'row', gap: 10 },
   headerRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  headerSub: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 11 },
+  headerSub: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10.5 },
   headerTitle: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 19 },
-  headlineItem: { borderTopColor: colors.hairline, borderTopWidth: 1, gap: 3, paddingTop: 8 },
+  headlineItem: { borderTopColor: colors.hairline, borderTopWidth: 1, gap: 2, paddingTop: 8 },
   headlineMeta: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10.5 },
-  headlineTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 14, lineHeight: 19 },
-  historyLeft: { flex: 1, gap: 2 },
-  historyMeta: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10.5 },
-  historyOutcome: { fontFamily: fonts.labelBold, fontSize: 10.5 },
-  historyPnl: { fontFamily: fonts.monoBold, fontSize: 14, fontVariant: ['tabular-nums'] },
-  historyRight: { alignItems: 'center', flexDirection: 'row', gap: 10 },
-  historyRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', padding: 13 },
-  historyTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 15 },
+  headlineTitle: { color: colors.onSurface, fontFamily: fonts.body, fontSize: 13, lineHeight: 18 },
   liveDot: { backgroundColor: colors.success, borderRadius: 999, height: 8, width: 8 },
-  liveRow: { alignItems: 'center', flexDirection: 'row', gap: 6 },
+  liveRow: { alignItems: 'center', flex: 1, flexDirection: 'row', gap: 6 },
   markCol: { alignItems: 'flex-end', gap: 2 },
-  markLine: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 11, fontVariant: ['tabular-nums'] },
+  markLine: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10.5, fontVariant: ['tabular-nums'] },
   memoLink: { color: colors.primary, fontFamily: fonts.monoBold, fontSize: 11 },
-  newsCard: { gap: 10 },
-  newsMood: { color: colors.primary, fontFamily: fonts.monoBold, fontSize: 11 },
+  newsCard: { gap: 8 },
+  newsMood: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 11 },
   newsTop: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
   openCard: { gap: 10 },
-  openExpiry: { color: colors.primary, fontFamily: fonts.mono, fontSize: 10.5 },
-  openTitle: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 17 },
-  openTop: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  pnlBig: { fontFamily: fonts.monoBold, fontSize: 28, fontVariant: ['tabular-nums'], lineHeight: 32 },
-  pnlKicker: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10 },
-  pnlRow: { alignItems: 'baseline', flexDirection: 'row', justifyContent: 'space-between' },
+  openEvidenceLink: { color: colors.onSurfaceVariant, fontFamily: fonts.monoBold, fontSize: 11 },
+  openTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 16 },
+  openTop: { alignItems: 'center', flexDirection: 'row', gap: 8, justifyContent: 'space-between' },
+  pnlBig: { fontFamily: fonts.monoBold, fontSize: 28, fontVariant: ['tabular-nums'] },
+  pnlKicker: { color: colors.onSurfaceVariant, fontFamily: fonts.monoBold, fontSize: 9.5, letterSpacing: 0.8 },
+  pnlRow: { alignItems: 'flex-end', flexDirection: 'row', justifyContent: 'space-between' },
   primaryCta: {
     alignItems: 'center',
     backgroundColor: colors.primary,
     borderRadius: radii.full,
-    boxShadow: '0 6px 16px rgba(147, 0, 25, 0.22)',
     flex: 1,
     flexDirection: 'row',
     gap: 6,
     justifyContent: 'center',
     paddingVertical: 10,
   },
-  primaryCtaText: { color: '#FFFFFF', fontFamily: fonts.labelBold, fontSize: 13.5 },
+  primaryCtaText: { color: '#FFFFFF', fontFamily: fonts.labelBold, fontSize: 13 },
   receiptGrid: {
     backgroundColor: colors.surfaceContainerLow,
     borderRadius: radii.base,
     flexDirection: 'row',
     gap: 8,
-    padding: 12,
+    padding: 10,
   },
   screen: { backgroundColor: colors.background, flex: 1 },
   scrollBody: { gap: 14, paddingHorizontal: 16, paddingTop: 14 },
+  sectionHead: { alignItems: 'baseline', flexDirection: 'row', justifyContent: 'space-between' },
+  sectionHint: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10, letterSpacing: 0.7 },
+  sectionTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 15.5 },
   secondaryCta: {
-    alignItems: 'center',
-    backgroundColor: colors.surfaceContainerLowest,
-    borderColor: colors.hairline,
-    borderRadius: radii.full,
-    borderWidth: 1,
-    justifyContent: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-  },
-  secondaryCtaText: { color: colors.onSurface, fontFamily: fonts.labelBold, fontSize: 13.5 },
-  sectionHead: { alignItems: 'baseline', flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
-  sectionHint: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 10.5 },
-  sectionTitle: { color: colors.onSurface, fontFamily: fonts.displaySemi, fontSize: 16 },
-  shareCircle: {
-    alignItems: 'center',
-    backgroundColor: colors.crimsonSoft,
-    borderRadius: 999,
-    height: 32,
-    justifyContent: 'center',
-    width: 32,
-  },
-  shareIconBtn: {
     alignItems: 'center',
     backgroundColor: colors.surfaceContainerLow,
     borderColor: colors.hairline,
-    borderRadius: 999,
+    borderRadius: radii.full,
     borderWidth: 1,
-    height: 30,
+    flex: 1,
     justifyContent: 'center',
-    width: 30,
+    paddingVertical: 10,
   },
+  secondaryCtaText: { color: colors.onSurface, fontFamily: fonts.labelBold, fontSize: 13 },
   stack: { gap: 12 },
   stickyHeader: {
-    backgroundColor: 'rgba(255, 255, 255, 0.9)',
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
     borderBottomColor: colors.hairline,
     borderBottomWidth: 1,
-    paddingBottom: 11,
+    paddingBottom: 10,
     paddingHorizontal: 16,
   },
-  tabLabel: { fontFamily: fonts.labelBold, fontSize: 13 },
-  tabLabelActive: { color: colors.primary },
+  tabLabel: { fontFamily: fonts.labelBold, fontSize: 12.5 },
+  tabLabelActive: { color: '#FFFFFF' },
   tabLabelIdle: { color: colors.onSurfaceVariant },
   tabPill: { alignItems: 'center', borderRadius: radii.full, flex: 1, paddingVertical: 8 },
-  tabPillActive: {
-    backgroundColor: colors.surfaceContainerLowest,
-    boxShadow: '0 2px 6px rgba(147, 0, 25, 0.08)',
-  },
+  tabPillActive: { backgroundColor: colors.primary },
   tabTrack: {
-    backgroundColor: colors.surfaceContainer,
+    backgroundColor: colors.surfaceContainerLow,
     borderColor: colors.hairline,
     borderRadius: radii.full,
     borderWidth: 1,
     flexDirection: 'row',
-    gap: 4,
     padding: 4,
   },
+  walletPill: {
+    alignItems: 'center',
+    borderRadius: radii.full,
+    borderWidth: 1,
+    flexDirection: 'row',
+    gap: 6,
+    maxWidth: 150,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  walletPillConnected: {
+    backgroundColor: 'rgba(171, 159, 242, 0.16)',
+    borderColor: 'rgba(171, 159, 242, 0.45)',
+  },
+  walletPillIdle: {
+    backgroundColor: brand.phantomPurple,
+    borderColor: brand.phantomPurple,
+  },
+  walletPillText: { fontFamily: fonts.monoBold, fontSize: 11.5 },
 })
