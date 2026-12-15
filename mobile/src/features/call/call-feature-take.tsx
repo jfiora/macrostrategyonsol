@@ -1,27 +1,28 @@
 import MaterialIcons from '@expo/vector-icons/MaterialIcons'
 import type { Address } from '@solana/kit'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMobileWallet } from '@wallet-ui/react-native-kit'
 import * as Haptics from 'expo-haptics'
 import * as Notifications from 'expo-notifications'
-import { useMemo, useState, type ComponentProps } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore, type ComponentProps } from 'react'
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native'
 
 import { useAppCluster } from '@/features/cluster/data-access/cluster-provider'
 import { ChairmanFlame } from '@/features/design/ui/chairman-flame'
 import { DaylightCard, SheenSweep, WaxSealBadge } from '@/features/design/ui/macro-brand-lockup'
+import { ShareReceiptModal } from '@/features/design/ui/share-receipt-modal'
 import { useGetBalance } from '@/features/wallet/data-access/use-get-balance'
 import { DevnetFaucetButton } from '@/features/wallet/ui/devnet-faucet-button'
 import { ellipsify } from '@/features/wallet/util/ellipsify'
 import { executeWalletSignAndSendTransaction } from '@/features/wallet/util/execute-wallet-sign-and-send-transaction'
 import { formatError } from '@/features/wallet/util/format-error'
+import type { TapeTimeframe } from '@/lib/api-types'
 import {
   AUTH_TTL_SEC,
   HORIZONS,
+  buildXShareText,
   computeRangeBandPct,
+  createLocalCall,
   draftCall,
-  fetchAddressCalls,
-  fetchCall,
   formatBandPct,
   hasSealablePrice,
   isDevnetRpc,
@@ -31,8 +32,7 @@ import {
   resolutionRuleText,
   shownPrice,
   sideLabel,
-  submitCall,
-  v2CallRequest,
+  tfToHorizon,
   waitForConfirmation,
   whenText,
   type CallHorizon,
@@ -40,11 +40,16 @@ import {
   type SealableSide,
   type StoredCall,
 } from '@/lib/call'
-import { SOCIAL_BASE_URL } from '@/lib/config'
 import { explorerTx } from '@/lib/verify'
 import { colors, fonts, radii } from '@/theme/theme'
 import { ResolvedCall } from './call-feature-share'
-import { saveCallId } from './data-access/social-client'
+import {
+  listLocalCalls,
+  localCallsSnapshot,
+  resolveExpiredLocalCalls,
+  saveLocalCall,
+  subscribeLocalCalls,
+} from './data-access/local-calls-store'
 
 type IconName = ComponentProps<typeof MaterialIcons>['name']
 
@@ -60,7 +65,7 @@ const SIDES: {
 }[] = [
   {
     side: 'long',
-    title: 'Bullish',
+    title: 'Long',
     icon: 'trending-up',
     activeBg: colors.successContainer,
     activeBorder: colors.success,
@@ -68,7 +73,7 @@ const SIDES: {
   },
   {
     side: 'range',
-    title: 'Range',
+    title: 'Wait',
     icon: 'drag-handle',
     activeBg: colors.warningContainer,
     activeBorder: colors.warning,
@@ -76,7 +81,7 @@ const SIDES: {
   },
   {
     side: 'short',
-    title: 'Bearish',
+    title: 'Short',
     icon: 'trending-down',
     activeBg: colors.errorContainer,
     activeBorder: colors.primary,
@@ -84,12 +89,17 @@ const SIDES: {
   },
 ]
 
-type Step = 'idle' | 'memo' | 'confirm' | 'save'
+type Step = 'idle' | 'memo' | 'confirm'
 
 const STEP_TEXT: Record<Exclude<Step, 'idle'>, string> = {
   memo: 'Approve Memo in your wallet…',
   confirm: 'Confirming on Solana devnet…',
-  save: 'Recording sealed thesis…',
+}
+
+function actionSideName(side: SealableSide): string {
+  if (side === 'long') return 'Long'
+  if (side === 'short') return 'Short'
+  return 'Wait'
 }
 
 async function scheduleLocalExpiryReminder(call: StoredCall, displayTicker: string) {
@@ -101,7 +111,7 @@ async function scheduleLocalExpiryReminder(call: StoredCall, displayTicker: stri
     await Notifications.scheduleNotificationAsync({
       content: {
         title: `MacroStrategy · $${displayTicker} thesis expired`,
-        body: `Your ${call.horizon} ${sideLabel(call.side)} thesis reached expiry. Open Theses to check the CoinGecko print.`,
+        body: `Your ${call.horizon} ${sideLabel(call.side)} call reached expiry. Open Calls to check the CoinGecko print.`,
         data: { asset: call.asset, callId: call.id },
       },
       trigger: {
@@ -129,8 +139,25 @@ function LowBalanceNotice({ address }: { address: Address }) {
   )
 }
 
-function OpenCall({ call }: { call: StoredCall }) {
+function OpenCall({
+  call,
+  ticker,
+  markPrice,
+  onShareCard,
+}: {
+  call: StoredCall
+  ticker?: string
+  markPrice: number | null
+  onShareCard: (c: StoredCall) => void
+}) {
   const bandSuffix = call.side === 'range' && call.bandPct ? ` ${formatBandPct(call.bandPct)}` : ''
+  const txUrl = explorerTx(call.tx)
+
+  function handleQuickPostX() {
+    const text = buildXShareText({ call, ticker, markPrice, explorerUrl: txUrl })
+    void Linking.openURL(`https://x.com/intent/tweet?text=${encodeURIComponent(text)}`)
+  }
+
   return (
     <View style={styles.openBox}>
       <View style={styles.openHeader}>
@@ -159,13 +186,24 @@ function OpenCall({ call }: { call: StoredCall }) {
         </View>
       </View>
 
-      <Pressable onPress={() => void Linking.openURL(explorerTx(call.tx))}>
+      <View style={styles.openActions}>
+        <Pressable onPress={() => onShareCard(call)} style={({ pressed }) => [styles.shareBtn, pressed && styles.pressed]}>
+          <MaterialIcons color="#FFFFFF" name="ios-share" size={16} />
+          <Text style={styles.shareBtnText}>Share Card</Text>
+        </Pressable>
+        <Pressable onPress={handleQuickPostX} style={({ pressed }) => [styles.xQuickBtn, pressed && styles.pressed]}>
+          <MaterialIcons color={colors.onSurface} name="open-in-new" size={15} />
+          <Text style={styles.xQuickBtnText}>Post on X</Text>
+        </Pressable>
+      </View>
+
+      <Pressable onPress={() => void Linking.openURL(txUrl)}>
         <Text selectable style={styles.explorerLink}>
-          {explorerTx(call.tx)}
+          {txUrl}
         </Text>
       </Pressable>
       <Text style={styles.openMeta}>
-        Expires {whenText(call.expiresAt)} · Paper. No funds are in play. Wallet only pays the devnet memo fee.
+        Expires {whenText(call.expiresAt)} · Paper call on Solana Devnet. Wallet only pays the devnet memo fee.
       </Text>
     </View>
   )
@@ -176,6 +214,8 @@ export function CallFeatureTake({
   ticker,
   price,
   atr = null,
+  selectedTf,
+  trajectoryPoints,
   note,
   rwa,
   engine,
@@ -185,45 +225,49 @@ export function CallFeatureTake({
   ticker?: string
   price: number | null
   atr?: number | null
+  selectedTf?: TapeTimeframe
+  trajectoryPoints?: number[]
   note: string
   rwa: boolean
   engine: CallSide
   highRiskWarning?: string | null
 }) {
   const wallet = useMobileWallet()
-  const queryClient = useQueryClient()
   const { client, cluster } = useAppCluster()
   const account = wallet.account
   const address = account ? String(account.address) : ''
   const initialSide: SealableSide = engine === 'long' || engine === 'short' ? engine : 'range'
 
   const [selectedSide, setSelectedSide] = useState<SealableSide>(initialSide)
-  const [horizon, setHorizon] = useState<CallHorizon>('1h')
-  const [latestCreated, setLatestCreated] = useState<StoredCall | null>(null)
+  const [customHorizon, setCustomHorizon] = useState<{ tf?: TapeTimeframe; value: CallHorizon } | null>(null)
   const [step, setStep] = useState<Step>('idle')
   const [error, setError] = useState<string | null>(null)
+  const [shareCall, setShareCall] = useState<StoredCall | null>(null)
+
+  const horizon: CallHorizon =
+    customHorizon && customHorizon.tf === selectedTf
+      ? customHorizon.value
+      : selectedTf
+        ? tfToHorizon(selectedTf)
+        : '1h'
+
+  // Auto-resolve any expired call on this asset using the live CoinGecko price.
+  useEffect(() => {
+    if (!address || !hasSealablePrice(price)) return
+    const map = new Map<string, number>([[assetId, price]])
+    resolveExpiredLocalCalls(address, map)
+  }, [address, assetId, price])
+
+  const callsVersion = useSyncExternalStore(subscribeLocalCalls, localCallsSnapshot, localCallsSnapshot)
+
+  const assetCalls = useMemo(() => {
+    if (!address || callsVersion < 0) return []
+    return listLocalCalls(address).filter((c) => c.asset === assetId)
+  }, [address, assetId, callsVersion])
 
   const devnet = cluster.id === 'solana:devnet' && isDevnetRpc(cluster.url)
   const sealable = assetId.length > 0 && assetId.length <= 80 && hasSealablePrice(price)
   const bandPct = useMemo(() => computeRangeBandPct(price, atr, horizon), [atr, horizon, price])
-
-  const walletCalls = useQuery({
-    queryKey: ['social-address-calls', SOCIAL_BASE_URL, address],
-    enabled: Boolean(address) && SOCIAL_BASE_URL != null,
-    refetchInterval: (query) => {
-      const list = query.state.data ?? []
-      return list.some((c) => c.asset === assetId && c.result == null) ? 15_000 : false
-    },
-    queryFn: () => fetchAddressCalls(SOCIAL_BASE_URL as string, address, 'all'),
-  })
-
-  const assetCalls = useMemo(() => {
-    const list = (walletCalls.data ?? []).filter((c) => c.asset === assetId)
-    if (latestCreated && latestCreated.asset === assetId && !list.some((c) => c.id === latestCreated.id)) {
-      return [latestCreated, ...list]
-    }
-    return list
-  }, [assetId, latestCreated, walletCalls.data])
 
   const latestCall = assetCalls[0] ?? null
   const priorCount = Math.max(0, assetCalls.length - 1)
@@ -232,10 +276,10 @@ export function CallFeatureTake({
   const backingEngine = selectedSide === engineNormalized
   const stanceModeText =
     engine === 'wait'
-      ? `Engine stance: Range / Wait · Your stance: ${sideLabel(selectedSide)}`
+      ? `Engine stance: Wait · Your call: ${actionSideName(selectedSide)}`
       : backingEngine
-        ? `Back Engine (${sideLabel(engine)})`
-        : `Challenge Engine (${sideLabel(engine)} → ${sideLabel(selectedSide)})`
+        ? `Aligned with Engine (${sideLabel(engine)})`
+        : `Contrarian vs Engine (${sideLabel(engine)} → ${actionSideName(selectedSide)})`
 
   const rulePreview = resolutionRuleText({
     side: selectedSide,
@@ -245,7 +289,7 @@ export function CallFeatureTake({
   })
 
   async function take(side: SealableSide) {
-    if (!account || !SOCIAL_BASE_URL || !devnet || step !== 'idle') return
+    if (!account || !devnet || step !== 'idle') return
     const terms = draftCall({
       asset: assetId,
       side,
@@ -255,7 +299,7 @@ export function CallFeatureTake({
       bandPct: side === 'range' ? bandPct : undefined,
     })
     if (!terms) {
-      setError('No CoinGecko price, so this thesis cannot be sealed.')
+      setError('No CoinGecko price, so this call cannot be sealed.')
       return
     }
     setError(null)
@@ -266,7 +310,7 @@ export function CallFeatureTake({
       const exp = Math.floor(nowMs() / 1000) + AUTH_TTL_SEC
       const kind = rwa ? 'rwa' : 'crypto'
       const memo = await memoV2ForTerms(terms, { nonce, exp, kind, engine })
-      // Single MWA wallet signature: devnet Memo v2 authenticates the call directly.
+      // Single MWA wallet signature: immutable Memo v2 proof directly on Solana Devnet.
       const tx = await executeWalletSignAndSendTransaction({
         account,
         client,
@@ -275,24 +319,20 @@ export function CallFeatureTake({
       })
       setStep('confirm')
       await waitForConfirmation({ rpcUrl: cluster.url, signature: tx })
-      setStep('save')
-      const request = v2CallRequest({
+      const created = createLocalCall({
+        id: nonce,
         address: String(account.address),
         terms,
-        nonce,
-        exp,
+        ticker: ticker || assetId,
         tx,
+        memo,
         kind,
-        engine,
       })
-      const created = await submitCall(SOCIAL_BASE_URL, request)
-      const confirmed = await fetchCall(SOCIAL_BASE_URL, created.id).catch(() => created)
-      saveCallId(address, assetId, confirmed.id)
-      setLatestCreated(confirmed)
-      void scheduleLocalExpiryReminder(confirmed, (ticker || assetId).toUpperCase())
-      void queryClient.invalidateQueries({ queryKey: ['social-address-calls'] })
-      void queryClient.invalidateQueries({ queryKey: ['social-feed'] })
+      saveLocalCall(created)
+      void scheduleLocalExpiryReminder(created, (ticker || assetId).toUpperCase())
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+      // Open Share Card Studio immediately so the user can post directly to X.
+      setShareCall(created)
     } catch (err) {
       setError(formatError(err))
     } finally {
@@ -308,8 +348,8 @@ export function CallFeatureTake({
         <View style={styles.headerLeft}>
           <ChairmanFlame size="md" variant="stamp" />
           <View>
-            <Text style={styles.title}>Seal Thesis</Text>
-            <Text style={styles.subtitle}>1-Tap MWA Memo · Devnet · {horizon}</Text>
+            <Text style={styles.title}>Seal Onchain Call</Text>
+            <Text style={styles.subtitle}>1-Tap MWA Memo · Solana Devnet · {horizon}</Text>
           </View>
         </View>
         <View style={styles.pricePill}>
@@ -327,14 +367,16 @@ export function CallFeatureTake({
       ) : null}
 
       {latestCall?.result ? <ResolvedCall call={latestCall} /> : null}
-      {latestCall && !latestCall.result ? <OpenCall call={latestCall} /> : null}
+      {latestCall && !latestCall.result ? (
+        <OpenCall call={latestCall} markPrice={price} onShareCard={setShareCall} ticker={ticker} />
+      ) : null}
       {priorCount > 0 ? (
         <Text style={styles.historyHint}>
-          +{priorCount} earlier sealed {priorCount === 1 ? 'thesis' : 'theses'} on this asset (all preserved in Theses).
+          +{priorCount} earlier sealed {priorCount === 1 ? 'call' : 'calls'} on this asset (view all in Calls).
         </Text>
       ) : null}
 
-      {/* Back vs Challenge Engine Indicator */}
+      {/* Engine Alignment Indicator */}
       <View
         style={[
           styles.modeBanner,
@@ -351,9 +393,9 @@ export function CallFeatureTake({
         </Text>
       </View>
 
-      {/* Horizon Selector: 15m | 1h | 4h | 24h */}
+      {/* Timeframe / Horizon Selector: 15m | 1h | 4h | 24h */}
       <View style={styles.horizonRow}>
-        <Text style={styles.horizonKicker}>EXPIRY</Text>
+        <Text style={styles.horizonKicker}>TIMEFRAME</Text>
         <View style={styles.horizonPills}>
           {HORIZONS.map((h) => {
             const active = horizon === h
@@ -361,7 +403,7 @@ export function CallFeatureTake({
               <Pressable
                 key={h}
                 onPress={() => {
-                  setHorizon(h)
+                  setCustomHorizon({ tf: selectedTf, value: h })
                   void Haptics.selectionAsync()
                 }}
                 style={[styles.horizonChip, active ? styles.horizonChipOn : styles.horizonChipOff]}
@@ -373,7 +415,7 @@ export function CallFeatureTake({
         </View>
       </View>
 
-      {/* 3-Card Stance Selector: Bullish | Range | Bearish */}
+      {/* 3-Card Stance Selector: Long | Wait (Range) | Short */}
       <View style={styles.directionGrid}>
         {SIDES.map((item) => {
           const active = selectedSide === item.side
@@ -412,11 +454,7 @@ export function CallFeatureTake({
       </View>
 
       {account && devnet ? <LowBalanceNotice address={account.address} /> : null}
-
-      {!SOCIAL_BASE_URL ? (
-        <Text style={styles.metaText}>Set EXPO_PUBLIC_SOCIAL_URL and rebuild to seal a thesis.</Text>
-      ) : null}
-      {!devnet ? <Text style={styles.metaText}>Theses are devnet only.</Text> : null}
+      {!devnet ? <Text style={styles.metaText}>Switch cluster to Solana Devnet to seal calls.</Text> : null}
 
       {!account ? (
         <Pressable
@@ -428,28 +466,37 @@ export function CallFeatureTake({
           style={({ pressed }) => [styles.primaryBtn, pressed ? styles.pressed : null]}
         >
           <MaterialIcons color="#FFFFFF" name="verified" size={18} />
-          <Text style={styles.primaryBtnText}>Connect Wallet to Seal</Text>
+          <Text style={styles.primaryBtnText}>Connect Solana Wallet</Text>
         </Pressable>
       ) : (
         <Pressable
           accessibilityRole="button"
-          disabled={step !== 'idle' || !sealable || !devnet || !SOCIAL_BASE_URL}
+          disabled={step !== 'idle' || !sealable || !devnet}
           onPress={() => void take(selectedSide)}
           style={({ pressed }) => [
             styles.primaryBtn,
-            step !== 'idle' || !sealable || !devnet || !SOCIAL_BASE_URL ? styles.disabled : null,
+            step !== 'idle' || !sealable || !devnet ? styles.disabled : null,
             pressed ? styles.pressed : null,
           ]}
         >
           <MaterialIcons color="#FFFFFF" name="verified" size={18} />
           <Text style={styles.primaryBtnText}>
-            {step !== 'idle' ? STEP_TEXT[step] : `Seal ${horizon} ${sideLabel(selectedSide)} on Solana`}
+            {step !== 'idle' ? STEP_TEXT[step] : `Seal ${horizon} ${actionSideName(selectedSide)} & Share`}
           </Text>
         </Pressable>
       )}
 
-      {!sealable ? <Text style={styles.metaText}>No CoinGecko price, so this thesis cannot be sealed.</Text> : null}
+      {!sealable ? <Text style={styles.metaText}>No CoinGecko price, so this call cannot be sealed.</Text> : null}
       {error ? <Text style={styles.errorText}>{error}</Text> : null}
+
+      <ShareReceiptModal
+        call={shareCall}
+        markPrice={price}
+        onClose={() => setShareCall(null)}
+        ticker={ticker}
+        trajectoryPoints={trajectoryPoints}
+        visible={shareCall != null}
+      />
     </DaylightCard>
   )
 }
@@ -532,12 +579,13 @@ const styles = StyleSheet.create({
   },
   modeBannerText: { fontFamily: fonts.monoBold, fontSize: 11, textAlign: 'center' },
   note: { color: colors.onSurfaceVariant, fontFamily: fonts.body, fontSize: 12.5, lineHeight: 17 },
+  openActions: { flexDirection: 'row', gap: 8 },
   openBox: {
     backgroundColor: colors.surfaceContainerLow,
     borderColor: colors.crimsonLine,
     borderRadius: radii.md,
     borderWidth: 1,
-    gap: 8,
+    gap: 10,
     padding: 12,
   },
   openCol: { flex: 1, gap: 2 },
@@ -579,6 +627,30 @@ const styles = StyleSheet.create({
   },
   ruleLabel: { color: colors.onSurfaceVariant, fontFamily: fonts.monoBold, fontSize: 9.5, letterSpacing: 0.8 },
   ruleText: { color: colors.onSurface, fontFamily: fonts.mono, fontSize: 11.5, lineHeight: 16 },
+  shareBtn: {
+    alignItems: 'center',
+    backgroundColor: colors.primary,
+    borderRadius: radii.full,
+    flex: 1,
+    flexDirection: 'row',
+    gap: 6,
+    justifyContent: 'center',
+    paddingVertical: 9,
+  },
+  shareBtnText: { color: '#FFFFFF', fontFamily: fonts.labelBold, fontSize: 12.5 },
   subtitle: { color: colors.onSurfaceVariant, fontFamily: fonts.mono, fontSize: 11 },
   title: { color: colors.onSurface, fontFamily: fonts.display, fontSize: 18 },
+  xQuickBtn: {
+    alignItems: 'center',
+    backgroundColor: colors.surfaceContainerLowest,
+    borderColor: colors.hairline,
+    borderRadius: radii.full,
+    borderWidth: 1,
+    flex: 1,
+    flexDirection: 'row',
+    gap: 6,
+    justifyContent: 'center',
+    paddingVertical: 9,
+  },
+  xQuickBtnText: { color: colors.onSurface, fontFamily: fonts.labelBold, fontSize: 12.5 },
 })

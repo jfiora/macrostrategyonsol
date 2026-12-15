@@ -52,5 +52,3 @@ const releaseBuild = typeof __DEV__ === 'undefined' || !__DEV__
 
 // Expo inlines EXPO_PUBLIC_* at build time only with this exact dotted access.
 export const API_BASE_URL = releaseBaseUrl(process.env.EXPO_PUBLIC_API_URL, releaseBuild)
-// social accepts POST /calls. It is a different origin from the GET-only web proxy.
-export const SOCIAL_BASE_URL = releaseBaseUrl(process.env.EXPO_PUBLIC_SOCIAL_URL, releaseBuild)

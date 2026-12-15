@@ -35,7 +35,7 @@ export function ResolvedCall({ call }: { call: StoredCall }) {
           <View>
             <Text style={styles.kicker}>MACROSTRATEGY · VERIFIED THESIS</Text>
             <Text style={styles.asset}>
-              ${call.asset.toUpperCase()} · {sideLabel(call.side)}
+              ${(call.ticker || call.asset).toUpperCase()} · {sideLabel(call.side)}
             </Text>
           </View>
           <VerdictStamp result={call.result} />
@@ -66,7 +66,12 @@ export function ResolvedCall({ call }: { call: StoredCall }) {
         <Text style={styles.buttonLabel}>Share Proof</Text>
       </Pressable>
 
-      <ShareReceiptModal call={call} onClose={() => setShowStudio(false)} visible={showStudio} />
+      <ShareReceiptModal
+        call={call}
+        onClose={() => setShowStudio(false)}
+        ticker={call.ticker}
+        visible={showStudio}
+      />
     </View>
   )
 }
