@@ -10,15 +10,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MOBILE_DIR="$SCRIPT_DIR/mobile"
 
-# Public demo backends (https, Railway). Override with flags or env vars.
-DEFAULT_API_URL="https://api-production-e29f050e.up.railway.app"
-DEFAULT_SOCIAL_URL="https://social-production-b7aab98f.up.railway.app"
-# Local backends as seen from inside the Android emulator.
+# Public production backend (https, Render). Override with flags or env vars.
+DEFAULT_API_URL="https://macrostrategy-api.onrender.com"
+# Local backend as seen from inside the Android emulator.
 LOCAL_API_URL="http://10.0.2.2:8787"
-LOCAL_SOCIAL_URL="http://10.0.2.2:8790"
 
 API_URL="${EXPO_PUBLIC_API_URL:-$DEFAULT_API_URL}"
-SOCIAL_URL="${EXPO_PUBLIC_SOCIAL_URL:-$DEFAULT_SOCIAL_URL}"
 AVD_NAME="${AVD_NAME:-}"
 AVD_API="${AVD_API:-36}"
 METRO_ONLY=0
@@ -36,10 +33,7 @@ Uso: ./run-mobile.sh [opciones]
 Opciones:
   --api-url <url>     URL base de api-rs (env: EXPO_PUBLIC_API_URL)
                       Por defecto: $DEFAULT_API_URL
-  --social-url <url>  URL base de social (env: EXPO_PUBLIC_SOCIAL_URL)
-                      Por defecto: $DEFAULT_SOCIAL_URL
-  --local             Usa api y social locales vistos desde el emulador
-                      ($LOCAL_API_URL y $LOCAL_SOCIAL_URL)
+  --local             Usa api local vista desde el emulador ($LOCAL_API_URL)
   --avd <nombre>      AVD a iniciar (env: AVD_NAME; por defecto el primero)
   --create-avd        Instala la imagen del sistema y crea el AVD 'macrostrategy'
                       (arm64-v8a en Apple Silicon/aarch64, x86_64 en el resto)
@@ -63,8 +57,7 @@ need_arg() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --api-url) need_arg "$@"; API_URL="$2"; shift 2 ;;
-    --social-url) need_arg "$@"; SOCIAL_URL="$2"; shift 2 ;;
-    --local) API_URL="$LOCAL_API_URL"; SOCIAL_URL="$LOCAL_SOCIAL_URL"; shift ;;
+    --local) API_URL="$LOCAL_API_URL"; shift ;;
     --avd) need_arg "$@"; AVD_NAME="$2"; shift 2 ;;
     --create-avd) CREATE_AVD=1; shift ;;
     --metro-only) METRO_ONLY=1; shift ;;
@@ -88,9 +81,7 @@ check_url() {
   esac
 }
 check_url --api-url "$API_URL"
-check_url --social-url "$SOCIAL_URL"
 API_URL="${API_URL%/}"
-SOCIAL_URL="${SOCIAL_URL%/}"
 
 # --- Platform ----------------------------------------------------------------
 
@@ -348,8 +339,7 @@ if [[ "$CHECK_ONLY" -eq 1 ]]; then
   if [[ "$NO_EMULATOR" -eq 0 ]]; then
     log "AVD: $AVD_NAME"
   fi
-  log "api:    $API_URL"
-  log "social: $SOCIAL_URL"
+  log "api: $API_URL"
   log "Todo listo."
   exit 0
 fi
@@ -400,13 +390,6 @@ case "$API_URL" in
     fi
     ;;
 esac
-case "$SOCIAL_URL" in
-  http://10.0.2.2:8790*|http://localhost:8790*|http://127.0.0.1:8790*)
-    if ! port_open 8790; then
-      log "Aviso: nada escucha en 127.0.0.1:8790. Levantá social local: docker compose --profile social up -d --build social"
-    fi
-    ;;
-esac
 
 # --- App ---------------------------------------------------------------------
 
@@ -423,9 +406,7 @@ elif [[ package-lock.json -nt node_modules/.package-lock.json ]]; then
 fi
 
 export EXPO_PUBLIC_API_URL="$API_URL"
-export EXPO_PUBLIC_SOCIAL_URL="$SOCIAL_URL"
 log "EXPO_PUBLIC_API_URL=$EXPO_PUBLIC_API_URL"
-log "EXPO_PUBLIC_SOCIAL_URL=$EXPO_PUBLIC_SOCIAL_URL"
 
 if [[ "$METRO_ONLY" -eq 1 ]]; then
   log "Iniciando Metro en modo dev-client..."

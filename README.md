@@ -35,8 +35,10 @@ Every visible figure comes from a real CoinGecko API field. Missing data is rend
 
 ## Installable Release APK & Demo
 
-- **Release APK:** Download from [GitHub Releases](https://github.com/jfiora/longtail-coingeckoXsuperteam/releases/latest) *(built via `./scripts/release-apk.sh` against the public HTTPS `api-rs` deployment; contains zero API keys)*.
-- **Demo Video (≤ 3 min):** *Add link before final submission.*
+- **Website:** https://macrostrategyapp.com
+- **Live Read-Only API (Render):** https://macrostrategy-api.onrender.com/health
+- **Release APK (`v1.0.0`):** Download from [GitHub Releases](https://github.com/jfiora/macrostrategyonsol/releases/latest) *(built via `./scripts/release-apk.sh` against `https://macrostrategy-api.onrender.com`; contains zero API keys)*.
+- **Demo Video (≤ 3 min):** *Add YouTube / Loom / X link once recorded.*
 
 ---
 
