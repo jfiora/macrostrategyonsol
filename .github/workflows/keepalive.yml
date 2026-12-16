@@ -1,0 +1,32 @@
+name: Render API Keep-Alive
+
+on:
+  schedule:
+    # Every 7 minutes so Render Free never hits its 15-minute idle spin-down even with GitHub cron jitter.
+    - cron: "*/7 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check hackathon judging window (through Dec 23, 2026 UTC)
+        id: window
+        run: |
+          TODAY="$(date -u +%Y%m%d)"
+          if [ "$TODAY" -le 20261223 ]; then
+            echo "active=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "active=false" >> "$GITHUB_OUTPUT"
+            echo "Judging window ended ($TODAY > 20261223); skipping keep-alive."
+          fi
+
+      - name: Ping Render API /health
+        if: steps.window.outputs.active == 'true'
+        run: |
+          set -euo pipefail
+          BODY="$(curl -fsS --retry 2 --retry-delay 5 --max-time 60 https://macrostrategy-api.onrender.com/health)"
+          echo "health: $BODY"
+          echo "$BODY" | grep -q '"ok":true'
